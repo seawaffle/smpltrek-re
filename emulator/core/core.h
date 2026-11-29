@@ -139,7 +139,7 @@ int c6_usb_toggle_reset(void *machine, uint32_t endpoint);
    bytes overflowed, FIFO bytes underflowed, CTRLR, pull-up present, isochronous errors (the streams'
    `errors` and frames whose streams could not start), isochronous frames missed (the streams' `missed`),
    times the device set UNDERRUN, times it set OVERRUN, high speed negotiated at the last bus reset, bus
-   resets that went to high speed, isochronous IN tokens that found both FIFO halves loaded and released. */
+   resets that went to high speed, 0 (was the count of isochronous double sends, which the core does not do). */
 int c6_usb_host_stats(void *machine, uint64_t *fields);
 /* Endpoint 1 to 4. fields[14]: TXMAXP, RXMAXP, TXFIFOSZ, RXFIFOSZ, TXFIFOADDR, RXFIFOADDR, packets waiting
    to go, packets waiting to be unloaded, IN stalled, OUT stalled, TXCSR high byte, RXCSR high byte,

@@ -1100,8 +1100,8 @@ nothing here adds to `naks` or `toggle_errors`.
   zero-length answers, `short` data packets under `short_below` bytes, and `errors` tokens with no
   answer (not listening, or the endpoint not isochronous) or with a packet above `max_packet`.
 - `usb_state()` adds `iso_errors` and `iso_missed` (the streams' sums), `iso_underruns` and
-  `iso_overruns` (how often the device set UNDERRUN or OVERRUN), `iso_double_sends` (IN tokens that
-  found two packets loaded, below), and `tx_underrun` / `rx_overrun` per endpoint. A zero-length packet the firmware loaded on purpose counts as `missed` at the host
+  `iso_overruns` (how often the device set UNDERRUN or OVERRUN), `iso_double_sends` (always 0 now, see
+  "Two packets loaded" below), and `tx_underrun` / `rx_overrun` per endpoint. A zero-length packet the firmware loaded on purpose counts as `missed` at the host
   but is no underrun.
 - `usb_sof(False)`, a bus reset or unplugging stops the streams; the last two also empty them.
   `usb_out` and `usb_in` refuse an isochronous endpoint.
@@ -1115,15 +1115,19 @@ What the device does, from SPRUH79C 33.2.7.1.4:
   double-buffered endpoint loaded one packet a frame gets its interrupt at the load, not when the
   packet leaves). With nothing loaded the device sends a zero-length packet and sets UNDERRUN (TXCSR
   bit 2). SENDSTALL has no effect.
-- *Two packets loaded.* If both halves of a double-buffered FIFO are loaded at an IN token and neither
-  is held by ISOUPDATE, both leave in that frame and the host records the token as an error (babble); `usb_state()["iso_double_sends"]`
-  counts these tokens. This is a reading of the unit, not of the manual: in session 6 Enaga kept both
-  halves loaded (POWER.ISOUPDATE set, loading at each SOF while TXPKTRDY was clear) and Windows
-  reported 97.7% of IN packets as babble while the firmware's packet ring emptied about twice as fast
-  as one a frame; loading one packet a frame (double- or single-buffered, with or without ISOUPDATE)
-  gave clean audio. A packet loaded after the SOF with ISOUPDATE set does not count until the next
-  SOF, so loading at each SOF stays clean even when the load comes before the token and last frame's
-  packet is still waiting. What the core puts on the wire exactly is not known.
+- *Two packets loaded.* The core sends one packet per IN token, the older first, even when both halves
+  of a double-buffered FIFO are loaded and released. This is a reading of the unit (Enaga on a SmplTrek,
+  Windows 11, high speed, 2026-11-28), not of the manual: in unit step 28 the SOF found both halves
+  full in 7,547 to 8,051 of about 8,045 microframes per 1 s stream and 100 of 100 18-channel
+  recordings started clean, one 216-byte packet every microframe; in step 29 the firmware kept the
+  FIFO full by loading on the endpoint's TX interrupt (both halves full at 95-99% of SOFs) and 70 of
+  70 starts were clean. A packet loaded after the SOF with ISOUPDATE set is still held until the next
+  SOF. History: from session 6 (2026-11-23), where Enaga kept both halves loaded and Windows reported
+  97.7% of IN packets as babble while the packet ring emptied about twice as fast as one a frame, the
+  emulator until 2026-11-29 sent both packets in one data packet and counted the token in
+  `usb_state()["iso_double_sends"]`. Enaga later traced that babble to its SOF-time load overlapping
+  the host's IN token; loading just after the token cured it at both speeds. The emulator does not
+  model that overlap, and `iso_double_sends` now always reads 0.
 - *POWER.ISOUPDATE.* A packet loaded into an isochronous IN FIFO is held back until the next SOF;
   an IN token before that gets a zero-length packet, with no UNDERRUN.
 - *SOF.* INTRUSB SOF is latched every millisecond from the end of bus reset, configured or not, and

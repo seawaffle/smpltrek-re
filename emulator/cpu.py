@@ -468,9 +468,9 @@ class CPU:
         every 1 ms or every 125 us microframe, the speed's packet sizes and bit rate). `sofs` counts SOF
         packets (microframes at high speed); `frame` is the 1 ms frame number FRAME reads.
         `high_speed_resets` counts bus resets that went to high speed. `iso_double_sends`
-        counts isochronous IN tokens that found both halves of a double-buffered FIFO loaded and not held by ISOUPDATE: both packets
-        leave at once and the stream records an error (babble), as unit session 6 suggests. Reading this
-        changes nothing."""
+        is always 0: the core sends one packet per isochronous IN token even with both halves of a
+        double-buffered FIFO loaded (Enaga unit steps 28 and 29, 2026-11-28); the key stays for callers
+        that read it. Reading this changes nothing."""
         self.ensure_open()
         fields = (C.c_uint64 * 6)()
         self.checked(self.lib.c6_usb_stats(self.handle, fields))
