@@ -206,20 +206,17 @@ bool Usb::iso_in_token(unsigned n, size_t &size, bool &loaded) {
     return true;
 }
 // The end of the data packet that followed: the packet leaves the FIFO (unless it was flushed meanwhile).
-// With both halves of a double-buffered FIFO loaded and neither held by ISOUPDATE, both leave in this one
-// data packet: a babble at the host. That is a reading of unit session 6 (Enaga, 2026-11-23), not of the
-// manual; see the README. Returns the number of packets that left.
+// The core sends one packet per token, the older first, even with both halves of a double-buffered FIFO
+// loaded and released: Enaga unit steps 28 and 29 (2026-11-28); see the README. Returns the number of
+// packets that left (0 or 1).
 unsigned Usb::iso_in_data(unsigned n, std::vector<uint8_t> &data) {
     auto &e = endpoints[n];
     data.clear();
-    unsigned ready = e.tx_packets - e.tx_held, count = ready >= 2 ? 2 : e.tx_packets ? 1 : 0;
-    if (count == 2) iso_double_sends++;
-    for (unsigned k = 0; k < count; k++) {
-        unsigned slot = e.tx_head % slots(e.txsz);
-        for (unsigned i = 0; i < e.tx_size[slot]; i++) data.push_back(cell(e.txadd, e.txsz, slot, i));
-        tx_depart(n);
-    }
-    return count;
+    if (!e.tx_packets) return 0;
+    unsigned slot = e.tx_head % slots(e.txsz);
+    for (unsigned i = 0; i < e.tx_size[slot]; i++) data.push_back(cell(e.txadd, e.txsz, slot, i));
+    tx_depart(n);
+    return 1;
 }
 // A packet leaves endpoint n's FIFO. TXPKTRDY reads 1 only while the FIFO has no room for another packet,
 // and the endpoint interrupts only when it goes from 1 to 0 (SPRUH79C 33.2.7.1.2.1.2, TXCSR bit 0): when
@@ -413,8 +410,8 @@ void Usb::iso_step(uint64_t at) {
         return;
     }
     std::vector<uint8_t> data;
-    unsigned sent = host.iso_loaded ? iso_in_data(n, data) : 0;
-    if (sent > 1 || data.size() > stream.packet) { stream.errors++; record(2, {}); } // babble
+    if (host.iso_loaded) iso_in_data(n, data);
+    if (data.size() > stream.packet) { stream.errors++; record(2, {}); } // babble
     else if (data.empty()) { stream.missed++; record(1, {}); }
     else {
         stream.packets++; stream.bytes += data.size();

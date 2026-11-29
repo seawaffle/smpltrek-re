@@ -195,7 +195,6 @@ public:
     uint64_t resets = 0, interrupts = 0;
     uint64_t fifo_overflows = 0, fifo_underflows = 0; // bytes loaded past a FIFO's packet size, or unloaded from an empty one
     uint64_t iso_underruns = 0, iso_overruns = 0;     // times the device set UNDERRUN or OVERRUN
-    uint64_t iso_double_sends = 0;                    // isochronous IN tokens met with both FIFO halves loaded, neither held
     std::function<bool()> clock_running;
     std::function<void()> interrupt;
     void advance(uint64_t cycle);

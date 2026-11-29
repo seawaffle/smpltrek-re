@@ -887,9 +887,9 @@ class UsbHost(unittest.TestCase):
             self.put(cpu, BASE + 0x523, 0x60, 1)
             self.assertEqual((cpu.usb_iso_state(0x82)["errors"], cpu.usb_state()["iso_errors"]), (3, 3))
 
-    def test_isoupdate_holds_a_packet_until_the_next_sof_and_two_loaded_packets_babble(self):
-        # Two packets pending at an IN token: on the unit (session 6) the host saw babble and the FIFO emptied
-        # twice as fast as one packet a frame, so both leave in one data packet and the stream records an error.
+    def test_isoupdate_holds_a_packet_until_the_next_sof_and_two_loaded_packets_leave_one_a_frame(self):
+        # Two packets pending at an IN token: the core sends one per token, the older first (Enaga unit steps
+        # 28 and 29, 2026-11-28).
         def first_frames(power):
             with self.plugged(sof=True) as cpu:
                 self.audio(cpu, tx=(0x15, 72, 196))                       # two packets
@@ -904,9 +904,31 @@ class UsbHost(unittest.TestCase):
                 state = cpu.usb_state()
                 rows = [(row["status"], row["data"][:1]) for row in cpu.usb_iso_collect(0x82)]
                 return rows, state["iso_underruns"], state["iso_double_sends"]
-        self.assertEqual(first_frames(0x40), ([("error", b""), ("empty", b""), ("empty", b"")], 1, 1))
+        self.assertEqual(first_frames(0x40), ([("data", b"\x01"), ("data", b"\x02"), ("empty", b"")], 1, 0))
         # ISOUPDATE: neither goes out in the frame it was loaded in, and that zero-length packet is no underrun.
-        self.assertEqual(first_frames(0xc0), ([("empty", b""), ("error", b""), ("empty", b"")], 1, 1))
+        self.assertEqual(first_frames(0xc0), ([("empty", b""), ("data", b"\x01"), ("data", b"\x02")], 0, 0))
+
+    def test_double_buffered_iso_in_kept_full_sends_one_packet_a_frame_in_load_order(self):
+        # Enaga's feeding since unit step 29: both halves loaded at every token, one more after each leaves.
+        with self.plugged(sof=True) as cpu:
+            self.audio(cpu, tx=(0x15, 72, 196))                           # two packets
+            cpu.usb_iso_stream_in(0x82, 6, wait=False)
+            cpu.run(FRAME + 1)                                            # just after the SOF, before the IN token
+            for fill in (1, 2):
+                self.load(cpu, 2, bytes([fill]) * 8, (4, 4))
+                self.put(cpu, BASE + 0x522, 0x01, 1)
+            cpu.run(FRAME // 2)
+            for fill in range(3, 9):                                      # after each frame's token
+                self.assertEqual(self.get(cpu, BASE + 0x522, 1), 0x02)    # one half free
+                self.load(cpu, 2, bytes([fill]) * 8, (4, 4))
+                self.put(cpu, BASE + 0x522, 0x01, 1)
+                self.assertEqual(self.get(cpu, BASE + 0x522, 1), 0x03)    # both halves loaded
+                cpu.run(FRAME)
+            rows = cpu.usb_iso_collect(0x82)
+            self.assertEqual([(row["status"], row["data"]) for row in rows], [("data", bytes([fill]) * 8) for fill in range(1, 7)])
+            self.assertEqual([row["frame"] - rows[0]["frame"] for row in rows], list(range(6)))
+            state = cpu.usb_state()
+            self.assertEqual((state["iso_errors"], state["iso_missed"], state["iso_underruns"]), (0, 0, 0))
 
     def test_double_buffered_iso_in_sends_one_packet_a_frame_when_loaded_one_a_frame(self):
         with self.plugged(sof=True) as cpu:
