@@ -159,7 +159,17 @@ Single-release fits, recorded for later cross-validation and deliberately **not*
 
 The legacy ELZ_1 layout (seven releases, 2.0.93 to 7.0.124) uses the same rule with seed 0 for every image, i.e. a
 plain CRC-32 with the field zeroed; its header order differs (product number, zero, CRC at `0x0C`, count at `0x10`,
-descriptors from `0x14`) and `tools/sonicware_integrity.py` rejects it rather than misparse it (INT-15).
+descriptors from `0x14`; image headers are tag, version, size, CRC at `+0x14`). `tools/sonicware_integrity.py`
+keeps it apart from the modern layout: `parse` rejects it, and `verify --profile elz1` checks it (22 fields in the
+seven releases: seven containers, seven `pmtd`, seven `mmtd`, and v6.0's `bmtd`, whose CRC runs over its trailing
+28-byte header and then the body). There is no reseal for it (INT-15).
+
+External device report (2026-11-30): Hako (https://github.com/chalkwalk/hako, read at commit 2aa8bfc) writes this
+layout itself (`tools/hako/image.py`: one kind-3 entry, an `mmtd` with `sect` records, plain CRC-32 over each block
+with its own field as zero) and reports that an ELZ_1's SYSTEM UPDATE flashed its file, and flashed Sonicware's
+back afterwards (its `HANDOFF.md`, 2026-11-28). A file packed the same way passes `verify --profile elz1` here. So
+on that product the bootloader accepts a third-party SYSTEM image with correct plain CRCs; nothing was run on a
+unit here, and this says nothing about the seeded containers of the later products.
 
 ### Liven SysEx updates
 

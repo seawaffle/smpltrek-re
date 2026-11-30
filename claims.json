@@ -1,6 +1,6 @@
 {
   "format": "smpltrek-claims/1",
-  "updated": "2026-11-25",
+  "updated": "2026-11-30",
   "scope": "All device-level claims come from ONE unit, bootloader v1.0.17, unless noted. Seeds, checks and bootloader behaviour may differ on other units or bootloader versions.",
   "statuses": {
     "observed-device": "Seen on hardware; evidence pinned (photo, transcript, or recorded artifact hash plus the operator's observation).",
@@ -542,8 +542,8 @@
       "claim": "The legacy ELZ_1 layout (seven releases) is cmtd, product number, zero, CRC at 0x0C, descriptor count at 0x10, six-word descriptors from 0x14; image headers carry the version before size and CRC (+0x14); every CRC is a plain zlib CRC-32 with the field zeroed (seed 0). ELZ_1 v6.0 ships a kind-1 BOOT image: a 256 KiB AIS boot area (BOOT 1.0.10) with a trailing bmtd header whose CRC is a plain CRC-32 computed header-first.",
       "status": "observed-file",
       "confidence": "high",
-      "evidence": ["seed fit over all seven ELZ_1 releases and the v6.0 boot image (2026-11-12)", "analysis/ais_extract.py manifest of the kind-1 image", "docs/05-bootloader.md 'A second bootloader sample'"],
-      "notes": "Corrects the generalisation of INT-9 beyond the SmplTrek: one legacy ELZ_1 release did ship a BOOT section. No file carries MCU or MCU Boot sections."
+      "evidence": ["seed fit over all seven ELZ_1 releases and the v6.0 boot image (2026-11-12)", "analysis/ais_extract.py manifest of the kind-1 image", "docs/05-bootloader.md 'A second bootloader sample'", "tools/test_integrity.py test_legacy_elz1_releases (2026-11-30)"],
+      "notes": "Corrects the generalisation of INT-9 beyond the SmplTrek: one legacy ELZ_1 release did ship a BOOT section. No file carries MCU or MCU Boot sections. 2026-11-30: tools/sonicware_integrity.py verify --profile elz1 checks all 22 fields of the seven releases. External device report (Hako, docs/12-update-container.md): an ELZ_1's SYSTEM UPDATE flashed a third-party file in this layout and Sonicware's own afterwards; not run here."
     },
     {
       "id": "HW-54",
@@ -1461,7 +1461,7 @@
         "v2.0 same sequence 0xC0DD24B4-0xC0DD24EA; constant counts identical in all seven",
         "docs/17-elz1.md"
       ],
-      "notes": "Panel orientation and controller part not settled; no CASET/RASET call found."
+      "notes": "Panel orientation and controller part not settled; no CASET/RASET call found. 2026-11-30, external report (Hako, docs/17-elz1.md H): colour order BGR; the panel's window after reset is the whole screen, which is why no window command is sent."
     },
     {
       "id": "ELZ-4",
@@ -1488,21 +1488,21 @@
         "slave address 24 at 0xC116F164; I2C clock 24000000 at 0xC11AE3B4",
         "docs/17-elz1.md"
       ],
-      "notes": "Register semantics read against StarterWare mcasp.c field layouts; frame-sync width, slot format, codec part and codec writes not decoded. Checked in v7.0 only."
+      "notes": "Register semantics read against StarterWare mcasp.c field layouts; frame-sync width, slot format, codec part and codec writes not decoded. Checked in v7.0 only. 2026-11-30, external report (Hako, docs/17-elz1.md H): AHCLKX is a 24.576 MHz master clock, the codec is clock slave, I2S with 32-bit words; with this claim's /8 that is 64 bit clocks a frame."
     },
     {
       "id": "ELZ-6",
       "area": "other-products",
-      "claim": "The original ELZ_1 has no panel MCU: keys and switches are scanned by the DSP in a priority-15 SYS/BIOS task (OperatorObserver) that steps 16 phases at 1 ms, driving GPIO bank output registers and reading GPIO input data (MusicalKeyboard = DynamicScan<u64,5,8>: rows bank 1, columns bank 5; ControlSwitch = DynamicScan<u32,4,4>: rows bank 1 bits 12+, columns bank 4).",
+      "claim": "The original ELZ_1 has no panel MCU: keys and switches are scanned by the DSP in a priority-15 SYS/BIOS task (OperatorObserver) that steps 16 phases at 1 ms, driving GPIO bank output registers and reading GPIO input data (MusicalKeyboard = DynamicScan<u64,5,8>: rows GP2[row], columns GP5; ControlSwitch = DynamicScan<u32,4,4>: rows GP3[row+12], columns GP4).",
       "status": "inferred-static",
       "confidence": "high",
       "evidence": [
         "no UART addressed (ELZ-1); RTTI has no panel classes",
-        "scan loop v7.0 0xC11C6C8C-0xC11C6D60; row/column hooks 0xC11A90A0/0xC11A90A8 and 0xC119B940/0xC119B948 via 0xC11E2404 (0x01E26014) and 0xC11E2458 (0x01E26020)",
+        "scan loop v7.0 0xC11C6C8C-0xC11C6D60; row/column hooks 0xC11A90A0/0xC11A90A8 (bank 2 loaded at 0xC11A90B8) and 0xC119B940/0xC119B948 (bank 3 at 0xC119B964) via 0xC11E2404 (0x01E26014) and 0xC11E2458 (0x01E26020)",
         "task priority Task_setPri at 0xC11C6C44",
         "docs/17-elz1.md"
       ],
-      "notes": "Row/column hooks read in v7.0 only; the class names and the absence of UARTs hold in all seven."
+      "notes": "Row/column hooks read in v7.0 only; the class names and the absence of UARTs hold in all seven. Corrected 2026-11-30: the claim said bank 1 for both row sets (the shifted constant 1 was taken for the bank number, which is loaded in the branch's delay slots). The corrected banks are the ones Hako measured on a unit (external report, docs/17-elz1.md section H)."
     },
     {
       "id": "ELZ-7",
@@ -1517,7 +1517,7 @@
         "SCSI inquiry string 0xC1393180, present in all seven",
         "docs/17-elz1.md"
       ],
-      "notes": "That the FAT volume (rather than only PREF/preset data) sits on the SPI flash is inference from the absence of any other block device. The flash map is not established."
+      "notes": "That the FAT volume (rather than only PREF/preset data) sits on the SPI flash is inference from the absence of any other block device. The flash map is not established. 2026-11-30, external report (Hako, docs/17-elz1.md H): a 16 MB IS25LP128-class part by JEDEC ID, the FAT16 volume from flash offset 0x800000."
     },
     {
       "id": "ELZ-8",

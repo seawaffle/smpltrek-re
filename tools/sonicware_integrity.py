@@ -5,7 +5,8 @@ The constants below use zlib's API convention, not a raw CRC register value.
 They are equivalent parameters inferred from published files, not recovered
 bootloader source. Only families validated across several releases are supported
 (SmplTrek 8, Lofi-12 XT 3, ELZ_1 play 3, Liven 8bit warps 3, Liven Lofi-12 2, Liven XFM 2, CyDrums 2). Liven updates
-(.syx) are unwrapped from their SysEx framing first.
+(.syx) are unwrapped from their SysEx framing first. The original ELZ_1's legacy layout (seven releases) can be
+verified with --profile elz1, not resealed.
 """
 import argparse
 from dataclasses import dataclass
@@ -31,6 +32,7 @@ PROFILES = {
 # The family word equals the SysEx device byte of the Liven updates (2026-11-12).
 FAMILY_WORD = {"smpltrek": 5, "lofi12": 12, "elz1play": 8, "liven8bit": 2, "livenlofi12": 7, "livenxfm": 3,
                "cydrums": 8}
+LEGACY = "elz1"  # the original ELZ_1's layout (parse_legacy): verify only, every CRC a plain CRC-32
 SYSEX_HEADER = b"\xf0\x00\x48\x04\x00\x00"  # manufacturer 00 48 04, then device byte, 7F, command
 
 
@@ -89,6 +91,46 @@ def parse(data):
         end = offset + size
     require(end == len(data), "unaccounted container bytes")
     return images
+
+
+def parse_legacy(data):
+    """Parse the original ELZ_1's layout (v2.0 to v7.0): cmtd, product word 1, zero, CRC at 0x0C, descriptor
+    count at 0x10, six-word descriptors from 0x14. Image headers are tag, version, size, CRC at +0x14. A kind-1
+    BOOT image (v6.0 only) is the boot area as it sits in flash, with its 28-byte bmtd header at the end.
+    """
+    require(len(data) >= 20 and data[:4] == b"cmtd", "not a cmtd container")
+    require(word(data, 4) == 1 and word(data, 8) == 0, "not the legacy ELZ_1 layout")
+    count = word(data, 16)
+    require(0 < count <= (len(data) - 20) // 24, "invalid descriptor count")
+    end = 20 + count * 24
+    images = [Image("cmtd", 0, len(data))]
+    for index in range(count):
+        kind, major, minor, build, offset, size = struct.unpack_from("<6I", data, 20 + 24 * index)
+        tag = {1: "bmtd", 2: "pmtd", 3: "mmtd"}.get(kind)
+        require(tag is not None, f"unsupported image kind {kind}")
+        require(offset == end and size >= 28 and offset + size <= len(data), "invalid image bounds")
+        header = offset + size - 28 if tag == "bmtd" else offset
+        require(data[header:header + 4] == tag.encode()
+                and struct.unpack_from("<4I", data, header + 4) == (major, minor, build, size),
+                "descriptor/image mismatch")
+        images.append(Image(tag, offset, size, (major, minor, build)))
+        end = offset + size
+    require(end == len(data), "unaccounted container bytes")
+    return images
+
+
+def verify_legacy(data):
+    """(image, stored, calculated) per image of a legacy container, as verify() gives. The CRC is zlib's CRC-32
+    from 0 over the image with its own field zeroed; for a bmtd, over its trailing header and then the body."""
+    results = []
+    for image in parse_legacy(data):
+        block = bytes(data[image.offset:image.offset + image.size])
+        if image.tag == "bmtd":
+            block = block[-28:] + block[:-28]
+        field = 12 if image.tag == "cmtd" else 20
+        stored = word(block, field)
+        results.append((image, stored, zlib.crc32(block[:field] + b"\0" * 4 + block[field + 4:])))
+    return results
 
 
 def checksum(data, image, seed):
@@ -228,7 +270,7 @@ def main():
         sub = commands.add_parser(command)
         sub.add_argument("paths", nargs="+", type=Path)
         if command == "verify":
-            sub.add_argument("--profile", choices=PROFILES, required=True)
+            sub.add_argument("--profile", choices=[*PROFILES, LEGACY], required=True)
             sub.add_argument("--allow-family-mismatch", action="store_true",
                              help="use the profile's seeds even if the cmtd family word disagrees (probe files)")
     sub = commands.add_parser("reseal", help="write a new local file with recalculated CRC fields")
@@ -258,7 +300,9 @@ def main():
                 for image in parse(data):
                     print(f"  {image.tag} seed={recover_seed(data, image):08x} (single-sample fit)")
             else:
-                for image, stored, calculated in verify(data, args.profile, args.allow_family_mismatch):
+                results = (verify_legacy(data) if args.profile == LEGACY
+                           else verify(data, args.profile, args.allow_family_mismatch))
+                for image, stored, calculated in results:
                     ok = stored == calculated
                     total += 1
                     failures += not ok
