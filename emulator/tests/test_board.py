@@ -1717,7 +1717,160 @@ class Board(unittest.TestCase):
             cpu.run(31)
             self.assertEqual((self.get(cpu, 0x01c20010), self.get(cpu, 0x01c20014)), (1, 0))
             with self.assertRaisesRegex(ValueError, "not implemented"):
-                self.put(cpu, 0x01c20024, 0x0b)                           # the chained mode is still not modelled
+                self.put(cpu, 0x01c20024, 0x0b)                           # watchdog mode is Timer64P1's alone
+
+    WDT = 0x01c21000
+
+    def arm_watchdog(self, cpu, period, enable=0x80):
+        """As Enaga (and Linux's davinci_wdt) arms it; returns the cycle it became active at."""
+        for offset, value in ((0x20, 0), (0x24, 0), (0x24, 0x0b), (0x10, 0), (0x14, 0), (0x18, period & 0xffffffff),
+                              (0x1c, period >> 32), (0x20, enable), (0x28, 0xa5c64000), (0x28, 0xda7e4000)):
+            self.put(cpu, self.WDT + offset, value)
+        return cpu.state()["cycles"]
+
+    def kick(self, cpu):
+        self.put(cpu, self.WDT + 0x28, 0xa5c64000)
+        self.put(cpu, self.WDT + 0x28, 0xda7e4000)
+
+    def test_watchdog_states_count_and_reset_at_the_period(self):
+        observed = []
+        for eager, sliced in ((False, False), (True, False), (False, True)):
+            with self.subTest(eager=eager, sliced=sliced), self.machine() as cpu:
+                cpu.board_eager_polling(eager)
+                self.assertEqual(cpu.watchdog_state()["state"], "off")
+                # The clock measurement Enaga makes first, in the 64-bit general-purpose mode.
+                for offset, value in ((0x20, 0), (0x24, 0), (0x24, 3), (0x18, 0xffffffff), (0x1c, 0xffffffff), (0x20, 0x80)):
+                    self.put(cpu, self.WDT + offset, value)
+                cpu.run(31 * 50)
+                self.assertEqual(self.get(cpu, self.WDT + 0x10), 100)
+                self.put(cpu, self.WDT + 0x20, 0)
+                for offset, value in ((0x24, 0), (0x24, 0x0b), (0x10, 0), (0x14, 0), (0x18, 6), (0x1c, 0), (0x20, 0x80)):
+                    self.put(cpu, self.WDT + offset, value)
+                self.assertEqual(cpu.watchdog_state()["state"], "initial")
+                cpu.run(310)
+                self.assertEqual(self.get(cpu, self.WDT + 0x10), 0)       # it does not count before it is active
+                self.put(cpu, self.WDT + 0x28, 0xa5c64000)
+                self.assertEqual(cpu.watchdog_state()["state"], "pre-active")
+                cpu.run(310)
+                self.assertEqual(self.get(cpu, self.WDT + 0x10), 0)
+                self.put(cpu, self.WDT + 0x28, 0xda7e4000)
+                start = cpu.state()["cycles"]
+                state = cpu.watchdog_state()
+                self.assertEqual((state["state"], state["period"], state["reset"], state["last_service"]),
+                                 ("active", 6, None, start))
+                self.assertEqual(self.get(cpu, self.WDT + 0x24) & 0x0f, 0x0b)
+                self.assertEqual(self.get(cpu, self.WDT + 0x28), 0xda7e4000)
+                # Six ticks of 24 MHz are 93 cycles of 372 MHz.
+                while cpu.state()["cycles"] < start + 92:
+                    last = cpu.run(1 if sliced else start + 92 - cpu.state()["cycles"])
+                self.assertEqual((last["status"], cpu.watchdog_state()["counter"]), ("budget", 5))
+                last = cpu.run(1000)
+                self.assertEqual((last["status"], last["cycles"]), ("watchdog_reset", start + 93))
+                state = cpu.watchdog_state()
+                self.assertEqual((state["state"], state["reset"]), ("timeout", {"cycle": start + 93, "cause": "timeout"}))
+                self.assertEqual(self.get(cpu, self.WDT + 0x28) & 0xc000, 0x8000)   # WDFLAG set, WDEN cleared
+                # The chip has reset and the unit is off: nothing runs, whatever is asked.
+                again = cpu.run(1000)
+                self.assertEqual((again["status"], again["cycles"]), ("watchdog_reset", start + 93))
+                cpu.reset(0x1000, return_address=None)
+                self.assertEqual(cpu.run(1000)["status"], "watchdog_reset")
+                cpu.enable_board()                                                   # a new power-on
+                self.assertEqual(cpu.watchdog_state()["state"], "off")
+                self.assertEqual(cpu.run(1000)["status"], "budget")
+                observed.append(start + 93)
+        self.assertEqual(len(set(observed)), 1)
+
+    def test_watchdog_service_clears_the_counter_and_only_the_sequence_does(self):
+        with self.machine() as cpu:
+            self.arm_watchdog(cpu, 24000)                                  # 1 ms: 372,000 cycles
+            for _ in range(5):                                             # kicked every 0.8 ms, five periods on
+                self.assertEqual(cpu.run(297600)["status"], "budget")
+                self.assertEqual(cpu.watchdog_state()["counter"], 19200)
+                self.kick(cpu)
+                self.assertEqual(cpu.watchdog_state()["counter"], 0)
+            state = cpu.watchdog_state()
+            self.assertEqual((state["state"], state["services"], state["last_service"]), ("active", 5, cpu.state()["cycles"]))
+            cpu.run(31 * 50)
+            self.put(cpu, self.WDT + 0x28, 0xda7e4000)                     # DA7E alone: allowed, no service
+            self.assertEqual((cpu.watchdog_state()["state"], cpu.watchdog_state()["counter"]), ("active", 100))
+            self.put(cpu, self.WDT + 0x28, 0xa5c64000)                     # A5C6: waiting for DA7E, still counting
+            self.put(cpu, self.WDT + 0x28, 0xa5c64000)
+            cpu.run(31 * 50)
+            self.assertEqual((cpu.watchdog_state()["state"], cpu.watchdog_state()["counter"]), ("service", 200))
+            last = cpu.run(372000)                                         # and it times out there all the same
+            self.assertEqual(last["status"], "watchdog_reset")
+            self.assertEqual(cpu.watchdog_state()["reset"]["cycle"], cpu.watchdog_state()["last_service"] + 372000)
+            self.assertEqual(cpu.watchdog_state()["services"], 5)
+
+    def test_watchdog_write_protection(self):
+        with self.machine() as cpu:
+            for offset, value in ((0x24, 0x0b), (0x18, 24000), (0x1c, 0), (0x20, 0x80), (0x28, 0xa5c64000)):
+                self.put(cpu, self.WDT + offset, value)
+            # Pre-active: the counter, the period and WDEN take no writes; TGCR and TCR still do.
+            for offset in (0x10, 0x14, 0x18, 0x1c):
+                self.put(cpu, self.WDT + offset, 77)
+            self.put(cpu, self.WDT + 0x28, 0xa5c60000)                     # the key with WDEN clear: WDEN stays
+            self.assertEqual([self.get(cpu, self.WDT + o) for o in (0x10, 0x14, 0x18, 0x1c, 0x28)],
+                             [0, 0, 24000, 0, 0xa5c64000])
+            self.assertEqual(cpu.watchdog_state()["ignored_writes"], 5)
+            self.put(cpu, self.WDT + 0x28, 0xda7e4000)
+            # Active: only a reset stops it.
+            for offset, value in ((0x20, 0), (0x24, 0), (0x24, 3), (0x18, 0xffffffff), (0x10, 0), (0x28, 0xa5c60000),
+                                  (0x28, 0xda7e0000)):
+                self.put(cpu, self.WDT + offset, value)
+            self.assertEqual([self.get(cpu, self.WDT + o) for o in (0x18, 0x20, 0x24, 0x28)],
+                             [24000, 0x80, 0x0b, 0xda7e4000])
+            state = cpu.watchdog_state()
+            self.assertEqual((state["state"], state["services"], state["ignored_writes"]), ("active", 1, 12))
+            self.assertEqual(cpu.run(371999)["status"], "budget")
+            self.assertEqual(cpu.run(1)["status"], "watchdog_reset")
+            self.put(cpu, self.WDT + 0x28, 0xa5c64000)                     # timed out: WDEN takes no write
+            self.assertEqual(self.get(cpu, self.WDT + 0x28) & 0xc000, 0x8000)
+
+    def test_watchdog_wrong_keys(self):
+        with self.machine() as cpu:
+            self.put(cpu, self.WDT + 0x24, 0x0b)
+            self.put(cpu, self.WDT + 0x18, 24000)
+            self.put(cpu, self.WDT + 0x20, 0x80)
+            self.put(cpu, self.WDT + 0x28, 0xa5c60000)                     # the key without WDEN: still initial
+            self.put(cpu, self.WDT + 0x28, 0x12344000)                     # WDEN with another key: still initial
+            self.put(cpu, self.WDT + 0x28, 0xda7e4000)
+            self.assertEqual(cpu.watchdog_state()["state"], "initial")
+            self.put(cpu, self.WDT + 0x28, 0xa5c64000)
+            self.put(cpu, self.WDT + 0x28, 0x12344000)                     # pre-active, another key: back to initial
+            self.assertEqual(cpu.watchdog_state()["state"], "initial")
+            self.put(cpu, self.WDT + 0x28, 0xda7e4000)
+            self.assertEqual(cpu.watchdog_state()["state"], "initial")
+            self.assertEqual(cpu.run(1000000)["status"], "budget")         # never armed: no reset
+            self.put(cpu, self.WDT + 0x28, 0xa5c64000)
+            self.put(cpu, self.WDT + 0x28, 0xda7e4000)
+            cpu.run(3100)
+            # Active, and a key that is neither: the timeout at once (29.1.6.3).
+            self.put(cpu, self.WDT + 0x28, 0x12344000)
+            at = cpu.state()["cycles"]
+            self.assertEqual(cpu.watchdog_state()["reset"], {"cycle": at, "cause": "key"})
+            self.assertEqual(cpu.run(100)["status"], "watchdog_reset")
+        # Guest code: a loop that kicks keeps it from resetting; the same loop with a wrong second key resets.
+        with self.machine(["stw .D1T1 a5,*a4", "stw .D1T1 a6,*a4", "b .S1 00001000", "nop 5"]) as cpu:
+            self.arm_watchdog(cpu, 240)                                     # 3720 cycles
+            for name, value in (("a4", self.WDT + 0x28), ("a5", 0xa5c64000), ("a6", 0xda7e4000)):
+                cpu.set_register(name, value)
+            self.assertEqual(cpu.run(40000)["status"], "budget")
+            self.assertGreater(cpu.watchdog_state()["services"], 1000)
+            cpu.set_register("a6", 0x12344000)
+            last = cpu.run(40000)
+            state = cpu.watchdog_state()
+            self.assertEqual((last["status"], state["reset"]["cause"]), ("watchdog_reset", "key"))
+            self.assertLess(last["cycles"] - state["last_service"], 100)
+        with self.machine() as cpu:                                         # the same from the service state
+            self.arm_watchdog(cpu, 24000)
+            self.put(cpu, self.WDT + 0x28, 0xa5c64000)
+            self.put(cpu, self.WDT + 0x28, 0x00004000)
+            self.assertEqual(cpu.watchdog_state()["reset"]["cause"], "key")
+        with self.machine() as cpu:                                         # ENAMODE12 clear: it does not count
+            self.arm_watchdog(cpu, 6, enable=0)
+            self.assertEqual(cpu.run(100000)["status"], "budget")
+            self.assertEqual((cpu.watchdog_state()["state"], cpu.watchdog_state()["counter"]), ("active", 0))
 
     def test_each_timer_raises_its_own_event(self):
         # DSP event numbers of the C6748: T64P0_TINT12 4, T64P1_TINT12 40, T64P2_TINTALL 25, T64P3_TINTALL 86.

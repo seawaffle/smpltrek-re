@@ -232,7 +232,7 @@ fault. Missing instructions and unmapped MMIO stop with the PC, instruction and 
   the existing state/IR layouts unchanged. See [the measurements](../performance-investigation.md).
 
 The optional board model supplies interrupt event latches/muxes, coherent cache maintenance, protected
-SYSCFG writes, pull configuration, timer counting/period events (dual 32-bit unchained, and the 64-bit general-purpose mode) and PSC module transitions.
+SYSCFG writes, pull configuration, timer counting/period events (dual 32-bit unchained, the 64-bit general-purpose mode, and Timer64P1's 64-bit watchdog mode, whose timeout ends the run with `C6_WATCHDOG_RESET`) and PSC module transitions.
 PSC completion takes a deterministic functional 16 cycles. Each timer's 1:2 half raises its own DSP event (4, 40, 25, 86 for timers 0-3). Timer rates assume a 372 MHz DSP, 24 MHz timer0/1 and
 186 MHz timer2/3 input. Maskable interrupts select the lowest enabled pending CPU interrupt, honor
 GIE/NMIE and branch delay slots, save IRP/ITSR, and enter the ISTP vector with nine cycles of overhead.
