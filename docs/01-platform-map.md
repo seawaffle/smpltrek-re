@@ -986,8 +986,10 @@ unit in C3 and left SmplTrek's settings unchanged.
 - What it needs on the card is in "CyDrums start-up and the card": with no card it stops at "NO CARD".
 
 Built locally and run on the unit in session C5 (2026-11-20; image SHA-256 `da1b34ac…6399f2f44`; it booted and ran,
-results in the session file). `tools/patches/check_sterilised_cydrums.py` checks a locally built image
-against this list (read-only; tests in `tools/patches/test_check_sterilised_cydrums.py`, candidates made in memory
+results in the session file). Sealed for a Lofi-12 XT instead (family word 12, Lofi-12 XT seeds; SHA-256
+`69a3eec9…9d5851f4`) it is reported to run on one (external report R1, 2026-11-23,
+`experiments/sessions/R1-cydrums-on-lofi12xt.md`). `tools/patches/check_sterilised_cydrums.py` checks a locally built image
+against this list (`--target lofi12` for the Lofi-12 XT sealing) (read-only; tests in `tools/patches/test_check_sterilised_cydrums.py`, candidates made in memory
 only). There is no CyDrums builder.
 
 The writer is the same in structure but not byte-identical across products. Lofi-12 XT's has the same constants and

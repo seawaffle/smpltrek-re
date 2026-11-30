@@ -277,6 +277,9 @@ Mapped in `docs/06-audio-engine.md`, claims AUD-1..AUD-12 (2026-11-17).
   branch on +0x10. Lofi's input status words 2 and 3. `01-platform-map.md` "Hardware use per product". S, Sim
 - Session C3's unreported checklist rows; session C4 (its app writes flash), planned, not run; session C5's
   unreported rows (NO CARD page, SYSTEM MENU over the start-up pages, settings values under CyDrums).
+- Recovery on a Lofi-12 XT from a foreign app (report R1, `experiments/sessions/R1-cydrums-on-lofi12xt.md`): PAD +
+  power back to official 1.5.205 and whether the XT's settings survive; not yet reported. BOOT 1.0.2 itself (no
+  sample here). D
 
 ### Other Sonicware products (F)
 - Seeds that rest on one release: MINIMAL, Bass&Beats, Mega Synthesis, Ambient Ø. INT-4.

@@ -123,9 +123,10 @@ are in `experiments/README.md`, "C3 sterilised Lofi-12 XT image".
 ## Checking a sterilised CyDrums 1.1.84 image (`check_sterilised_cydrums.py`, session C5, run 2026-11-20)
 
 Read-only; there is no CyDrums builder here. `check_sterilised_cydrums.py <official CyDrums_v1.1.84 .zip|.bin>
-<candidate.bin> [--decode]` checks a locally built image against `docs/01-platform-map.md`, "The same patch fits
+<candidate.bin> [--decode] [--target smpltrek|lofi12]` checks a locally built image against `docs/01-platform-map.md`, "The same patch fits
 CyDrums 1.1.84": the official source (hash pinned), the entry 0xC24C4458 mapped through the section table to file
 offset 0xACBF8, the same 16-bit pair as Lofi (`26 06 ef a1`) with the compact header `0xEBC00050` kept, family word
-5, both CRCs valid under the SmplTrek seeds, and no other byte changed. `--decode` disassembles the entry's whole
+5, both CRCs valid under the SmplTrek seeds, and no other byte changed. With `--target lofi12` it expects family
+word 12 and the Lofi-12 XT seeds instead (the image of report R1, `experiments/sessions/R1-cydrums-on-lofi12xt.md`). `--decode` disassembles the entry's whole
 fetch packet in source and candidate and requires every line but the two entry slots to read the same. A PASS says
 nothing about device behaviour. Tests (`test_check_sterilised_cydrums.py`) build candidates in memory only.
