@@ -22,8 +22,11 @@ rewrapped this way with its settings writer disabled first
 ([tools/patches/sterilise_lofi.py](tools/patches/sterilise_lofi.py)) so it could not write over the SmplTrek's
 own settings blocks; the unit was then restored to stock. **CyDrums 1.1.84, sterilised the same way, has also run on
 a SmplTrek**, with its card content and working audio (device session C5, 2026-11-20, operator report,
-[experiments/sessions/C5-crossflash-cydrums.md](experiments/sessions/C5-crossflash-cydrums.md)). CyDrums 2.0.97 beta
-and the directions onto a Lofi-12 XT or a CyDrums are checked offline but have not run on a unit.
+[experiments/sessions/C5-crossflash-cydrums.md](experiments/sessions/C5-crossflash-cydrums.md)). **The same sterilised CyDrums 1.1.84, sealed for a Lofi-12 XT, is reported to install and run on one** (BOOT 1.0.2; an
+external report, GitHub issue 1,
+[experiments/sessions/R1-cydrums-on-lofi12xt.md](experiments/sessions/R1-cydrums-on-lofi12xt.md); the image was
+reproduced here, recovery to official firmware is not yet reported). CyDrums 2.0.97 beta
+and the direction onto a CyDrums are checked offline but have not run on a unit.
 Step-by-step instructions for the tool: [docs/13-palette-swap-howto.md](docs/13-palette-swap-howto.md).
 
 Your own wavetables on a CyDrums (`tools/cydrums_wavetables.py`): [docs/18-cydrums-wavetables-howto.md](docs/18-cydrums-wavetables-howto.md).

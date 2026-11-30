@@ -20,13 +20,13 @@ class CheckSterilisedCyDrums(unittest.TestCase):
     def setUpClass(cls):
         cls.source = checker.patch_builder.read_source(SOURCE)
 
-    def candidate(self, entry=checker.NEW_ENTRY, family=5, extra=None, reseal=True):
+    def candidate(self, entry=checker.NEW_ENTRY, family=5, extra=None, reseal=True, profile="smpltrek"):
         data = bytearray(self.source)
         data[OFF:OFF + 4] = entry
         struct.pack_into("<I", data, checker.FAMILY_OFFSET, family)
         if extra is not None:
             data[extra] ^= 0x01
-        return checker.integrity.reseal(bytes(data), "smpltrek", allow_family_mismatch=True) if reseal else bytes(data)
+        return checker.integrity.reseal(bytes(data), profile, allow_family_mismatch=True) if reseal else bytes(data)
 
     def test_specified_candidate_passes(self):
         lines = checker.check(self.source, self.candidate())
@@ -56,6 +56,20 @@ class CheckSterilisedCyDrums(unittest.TestCase):
     def test_rejects_wrong_family(self):
         with self.assertRaisesRegex(ValueError, "CRC invalid|family"):
             checker.check(self.source, self.candidate(family=8))
+
+    def test_lofi12_target(self):
+        # Report R1 (GitHub issue 1): the same patch sealed for a Lofi-12 XT, family word 12.
+        xt = self.candidate(family=12, profile="lofi12")
+        self.assertEqual(checker.patch_builder.digest(xt), "69a3eec958b85696537d6dd7d454e51d0b8ad6118e5457878d99d44e9d5851f4")
+        lines = checker.check(self.source, xt, "lofi12")
+        self.assertIn("family word 12", lines)
+        self.assertEqual(len(lines[-1].split(": ")[1].split(", ")), 13)
+        with self.assertRaisesRegex(ValueError, "expected 5"):
+            checker.check(self.source, xt)
+        with self.assertRaisesRegex(ValueError, "expected 12"):
+            checker.check(self.source, self.candidate(), "lofi12")
+        with self.assertRaisesRegex(ValueError, "CRC invalid under the Lofi-12 XT profile"):
+            checker.check(self.source, self.candidate(family=12), "lofi12")
 
     def test_rejects_unsealed(self):
         with self.assertRaisesRegex(ValueError, "CRC invalid"):

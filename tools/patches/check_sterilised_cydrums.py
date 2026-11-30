@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a locally built sterilised CyDrums 1.1.84 image (session C5). Read-only.
+"""Check a locally built sterilised CyDrums 1.1.84 image (session C5; report R1 for a Lofi-12 XT). Read-only.
 
 This tool builds nothing and writes nothing. It takes the official CyDrums 1.1.84 update and a candidate file
 that someone else built, and checks the candidate against the specification in docs/01-platform-map.md,
@@ -10,15 +10,17 @@ that someone else built, and checks the candidate against the specification in d
 2. In the source, `settings_save` (0xC24C4458) maps through the mmtd section table to file offset 0xACBF8, holds
    the two 16-bit instructions `stw b13` / `stdw b11:b10`, and is followed by the compact header 0xEBC00050.
    Those 8 bytes occur nowhere else in the file.
-3. The candidate has the same length and container layout, and both CRCs are valid under the SmplTrek profile.
+3. The candidate has the same length and container layout, and both CRCs are valid under the target's profile
+   (--target smpltrek, the default, or lofi12).
 4. It differs from the source only in the 4 entry bytes (now `mvk .L1 0,a4; bnop .S2 b3,5`), the family word
-   (now 5) and the cmtd / mmtd CRC fields. The header after the entry is unchanged.
+   (now the target's: 5 for a SmplTrek, 12 for a Lofi-12 XT) and the cmtd / mmtd CRC fields. The header after the entry is unchanged.
 5. With --decode, the whole 32-byte fetch packet is disassembled with the tic6x binutils (tools/tic6x/bin) in
    the source and the candidate. The entry slots must read as the two new instructions, without `||`, and every
    other line of the packet must read as in the source.
 
 It does not establish device behaviour. Usage:
   python3 -B tools/patches/check_sterilised_cydrums.py firmware/cydrums/CyDrums_v1.1.84.zip CANDIDATE.bin --decode
+  python3 -B tools/patches/check_sterilised_cydrums.py firmware/cydrums/CyDrums_v1.1.84.zip CANDIDATE.bin --target lofi12
 """
 import argparse
 from pathlib import Path
@@ -44,6 +46,7 @@ OLD_ENTRY = bytes.fromhex("f7367795")   # stw .D2T2 b13,*b15--(8); stdw .D2T2 b1
 NEW_ENTRY = bytes.fromhex("2606efa1")   # mvk .L1 0,a4; bnop .S2 b3,5 (p-bits 0: sequential)
 HEADER = 0xEBC00050                     # the packet's compact header at ENTRY + 4, must stay
 EXPECTED_DECODE = ["mvk .L1 0,a4", "bnop .S2 b3,5"]
+TARGETS = {"smpltrek": "SmplTrek", "lofi12": "Lofi-12 XT"}   # the device the candidate is sealed for
 BINUTILS = ROOT / "tools" / "tic6x" / "bin"
 require = integrity.require
 
@@ -70,23 +73,24 @@ def source_layout(source):
     return images[1], offset
 
 
-def check(source, candidate):
+def check(source, candidate, target="smpltrek"):
     """Return a list of report lines; raise ValueError on the first failed check."""
+    name, expected = TARGETS[target], integrity.FAMILY_WORD[target]
     lines = []
     src_mmtd, offset = source_layout(source)
     lines.append(f"source: official CyDrums 1.1.84, settings_save {ENTRY:#010x} @ {offset:#x}")
     require(len(candidate) == len(source), "candidate length differs from the source")
     family = integrity.word(candidate, FAMILY_OFFSET)
-    require(family == 5, f"family word is {family}, expected 5 (SmplTrek)")
+    require(family == expected, f"family word is {family}, expected {expected} ({name})")
 
-    checks = integrity.verify(candidate, "smpltrek")
+    checks = integrity.verify(candidate, target)
     for image, stored, calculated in checks:
-        require(stored == calculated, f"{image.tag} CRC invalid under the SmplTrek profile")
-        lines.append(f"{image.tag} CRC {stored:08x} valid (SmplTrek profile)")
+        require(stored == calculated, f"{image.tag} CRC invalid under the {name} profile")
+        lines.append(f"{image.tag} CRC {stored:08x} valid ({name} profile)")
     images = [item[0] for item in checks]
     require([(i.tag, i.offset) for i in images] == [("cmtd", 0), ("mmtd", src_mmtd.offset)],
             "candidate container layout differs from the source")
-    lines.append("family word 5")
+    lines.append(f"family word {expected}")
 
     got = candidate[offset:offset + 4]
     require(got == NEW_ENTRY, f"entry bytes {got.hex()}, expected {NEW_ENTRY.hex()}")
@@ -144,17 +148,19 @@ def main(argv=None):
     parser.add_argument("source", type=Path, help="official CyDrums_v1.1.84 .zip or .bin")
     parser.add_argument("candidate", type=Path, help="the built sterilised .bin to check")
     parser.add_argument("--decode", action="store_true", help="also disassemble the entry's fetch packet")
+    parser.add_argument("--target", choices=sorted(TARGETS), default="smpltrek",
+                        help="the device the candidate is sealed for (default: smpltrek)")
     args = parser.parse_args(argv)
     try:
         source = patch_builder.read_source(args.source)
         candidate = args.candidate.read_bytes()
-        for line in check(source, candidate):
+        for line in check(source, candidate, args.target):
             print(line)
         if args.decode:
             for line in decode(source, candidate, ENTRY_OFFSET):
                 print(line)
         print(f"Candidate SHA-256: {patch_builder.digest(candidate)}")
-        print("PASS: matches the C5 sterilised-CyDrums specification. "
+        print(f"PASS: matches the sterilised-CyDrums specification for a {TARGETS[args.target]}. "
               "Device behaviour is not established by this check.")
     except (OSError, ValueError, struct.error, subprocess.CalledProcessError) as error:
         print(f"FAIL: {error}", file=sys.stderr)

@@ -38,8 +38,10 @@ What has not been done:
   over the SmplTrek's. A file from this tool alone leaves that part on. Expect the foreign app to save its
   settings in its own format, and the SmplTrek firmware to misread some of them after you go back. That has been
   predicted from reading the code, not observed.
-- **Nothing has been installed on a real Lofi-12 XT or CyDrums.** The tool can make files for them, but whether
-  those devices accept the files, and whether their recovery works the same way, is unknown.
+- **Nothing has been installed on a real Lofi-12 XT or CyDrums by this project.** One outside report
+  ([R1](../experiments/sessions/R1-cydrums-on-lofi12xt.md), 2026-11-23) says a Lofi-12 XT with BOOT 1.0.2
+  accepted and ran CyDrums 1.1.84 with the same extra change. Whether that unit's recovery worked has not been
+  reported, so recovery on these devices is still unknown. Nothing is known about installing on a CyDrums.
 - CyDrums 2.0.97 beta has not run on a SmplTrek.
 
 The extra change is described in [tools/patches/README.md](../tools/patches/README.md). For Lofi-12 XT 1.5.205,
@@ -192,8 +194,9 @@ If you installed a file straight from this tool, check your settings now; some m
 | BOOT MODE does not appear after three tries | Stop. Do not keep trying things. This has not happened on the unit tested here. |
 
 These recoveries are known to work on a SmplTrek with BOOT 1.0.17. On a Lofi-12 XT or CyDrums the way into
-BOOT MODE is the one in their manuals (PAD + power), but recovering from unofficial firmware has not been tried
-on either.
+BOOT MODE is the one in their manuals (PAD + power), but no recovery from unofficial firmware has been reported
+on either (the Lofi-12 XT in report [R1](../experiments/sessions/R1-cydrums-on-lofi12xt.md) had not been
+restored when the report was filed).
 
 ## More detail
 
