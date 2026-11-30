@@ -11,7 +11,8 @@ from ir import Instruction, REGISTER, REGISTERS, State
 READ, WRITE, EXECUTE = 1, 2, 4
 CYCLES_PER_SECOND = 372000000
 RET = 0xDEAD0000
-STATUSES = ("budget", "decode", "returned", "fault", "breakpoint")
+STATUSES = ("budget", "decode", "returned", "fault", "breakpoint", "watchdog_reset")
+WATCHDOG_STATES = ("off", "initial", "pre-active", "active", "service", "timeout")
 USB_FRAME_CYCLES = CYCLES_PER_SECOND // 1000
 USB_STATUSES = ("pending", "ok", "stall", "timeout", "disconnected", "error")
 USB_PORTS = ("detached", "powered", "debounce", "reset", "enabled")
@@ -48,6 +49,7 @@ class CPU:
             "run": (C.c_int, [C.c_void_p, C.c_uint64]),
             "decode_address": (C.c_uint32, [C.c_void_p]),
             "breakpoint": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32]),
+            "watchdog_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "enable_board": (C.c_int, [C.c_void_p]),
             "enable_board_profile": (C.c_int, [C.c_void_p, C.c_uint32]),
             "board_eager_polling": (C.c_int, [C.c_void_p, C.c_uint32]),
@@ -951,6 +953,22 @@ class CPU:
         """A cable from MIDI OUT to MIDI IN: each byte UART0 transmits is received as it finishes."""
         self.ensure_open()
         self.checked(self.lib.c6_midi_loopback(self.handle, bool(enabled)))
+
+    def watchdog_state(self):
+        """Timer64P1 as the hardware watchdog (SPRUH79C 29.1.6). `state` is "off" (not in watchdog mode),
+        "initial", "pre-active", "active", "service" (A5C6 written, DA7E awaited) or "timeout". `services` counts
+        kicks (A5C6 then DA7E while active), `last_service` is the cycle of the last (or of becoming active),
+        `counter` and `period` are in ticks of its 24 MHz clock, `ignored_writes` counts writes dropped by the
+        write protection. `reset` is None, or {"cycle", "cause"} once it has reset the chip ("timeout": the
+        counter reached the period; "key": a wrong key while active). After that run() returns at once with
+        status "watchdog_reset": on this board a chip reset lets go of the power hold, so the unit is off.
+        Reading this changes nothing."""
+        self.ensure_open()
+        fields = (C.c_uint64 * 9)()
+        self.checked(self.lib.c6_watchdog_stats(self.handle, fields))
+        return {"state": WATCHDOG_STATES[fields[0]], "services": fields[1], "last_service": fields[2],
+                "counter": fields[3], "period": fields[4], "ignored_writes": fields[5],
+                "reset": {"cycle": fields[7], "cause": ("", "timeout", "key")[fields[8]]} if fields[6] else None}
 
     def midi_state(self):
         """The MIDI IN peer and UART0's receiver. `overruns` counts bytes lost to a full FIFO since the board

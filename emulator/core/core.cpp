@@ -2659,7 +2659,13 @@ public:
         tick();
         return true;
     }
+    // The watchdog reset the chip, perhaps in an event run ahead of the CPU: the clock stops at the reset.
+    int chip_reset(const ChipReset &reset) {
+        cycles = std::max(cycles, reset.cycle); status = C6_WATCHDOG_RESET;
+        return C6_WATCHDOG_RESET;
+    }
     template <bool Profile> uint32_t run_impl(uint64_t budget) {
+        if (board.watchdog.state == Board::Watchdog::Timeout) return status = C6_WATCHDOG_RESET; // the chip is off
         if (status == C6_RETURNED || status == C6_FAULT) return status;
         status = C6_BUDGET;
         if (budget > std::numeric_limits<uint64_t>::max() - cycles) throw std::runtime_error("cycle budget overflow");
@@ -2776,6 +2782,7 @@ public:
 
 template <typename Function> int guarded(Machine *machine, Function fn) {
     try { fn(); return 0; }
+    catch (const ChipReset &reset) { machine->chip_reset(reset); return 0; } // a host write of a wrong watchdog key
     catch (const std::exception &error) { machine->error = error.what(); return -1; }
 }
 }
@@ -2881,7 +2888,19 @@ int c6_install(void *handle, uint32_t pc, uint32_t next, uint32_t prot, uint32_t
 int c6_run(void *handle, uint64_t budget) {
     auto m = static_cast<Machine *>(handle);
     try { return int(m->run(budget)); }
+    catch (const ChipReset &reset) { return m->chip_reset(reset); }
     catch (const std::exception &error) { m->error = error.what(); m->status = C6_FAULT; return C6_FAULT; }
+}
+int c6_watchdog_stats(void *handle, uint64_t *fields) {
+    auto m = static_cast<Machine *>(handle); return guarded(m, [&] {
+        if (!m->board.enabled) throw std::runtime_error("board devices are not enabled");
+        const auto &w = m->board.watchdog;
+        auto now = m->board.watchdog_state(m->cycles);
+        bool reset = w.state == Board::Watchdog::Timeout;
+        fields[0] = w.state; fields[1] = w.services; fields[2] = w.last_service; fields[3] = now.counter;
+        fields[4] = now.period; fields[5] = w.ignored_writes; fields[6] = reset;
+        fields[7] = reset ? w.reset_cycle : 0; fields[8] = w.cause;
+    });
 }
 int c6_breakpoint(void *handle, uint32_t address, uint32_t enabled) {
     auto m = static_cast<Machine *>(handle);
@@ -3043,7 +3062,8 @@ int c6_usb_run(void *handle, uint32_t id, uint64_t budget) {
             budget -= std::min(budget, m->cycles - before);
         }
         return C6_BUDGET;
-    } catch (const std::exception &error) { m->error = error.what(); m->status = C6_FAULT; return C6_FAULT; }
+    } catch (const ChipReset &reset) { return m->chip_reset(reset); }
+    catch (const std::exception &error) { m->error = error.what(); m->status = C6_FAULT; return C6_FAULT; }
 }
 int c6_usb_host_stats(void *handle, uint64_t *fields) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] {

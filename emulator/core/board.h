@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 #include "edma.h"
@@ -32,10 +33,19 @@ struct ReservedWrite {
     uint32_t pc, address, size;
 };
 
+// The watchdog reset the chip (Board::watchdog). Not a fault of the emulation: the run ends with C6_WATCHDOG_RESET.
+struct ChipReset : std::runtime_error {
+    uint64_t cycle;
+    explicit ChipReset(uint64_t at) : std::runtime_error("the watchdog reset the chip"), cycle(at) {}
+};
+
 class Board {
     struct Timer {
         uint64_t last = 0, fraction = 0, deadline = UINT64_MAX;
     };
+    bool watchdog_counting() const;
+    bool watchdog_write(uint32_t off, uint32_t value, uint64_t cycle);
+    [[noreturn]] void watchdog_timeout(uint64_t cycle, uint8_t cause);
     std::array<Timer, 4> timers{};
     std::array<uint64_t, 2> psc_deadline{UINT64_MAX, UINT64_MAX};
     uint64_t deadline = 0;
@@ -93,6 +103,28 @@ public:
         std::deque<CaptureRow> rows;
         uint64_t recorded = 0, dropped = 0, limit = 0;
     } capture;
+    // Timer64P1 as the watchdog (SPRUH79C 29.1.6, Figure 29-10): TGCR TIMMODE 2 with both halves out of reset is
+    // the Initial state; WDTCR key A5C6 with WDEN gives Pre-active, then DA7E gives Active, where TIM34:TIM12
+    // counts the 24 MHz clock from 0 towards PRD34:PRD12. A5C6 (Service) then DA7E clears the counter. Any
+    // other key in Active or Service, or the counter reaching the period, is the timeout: the chip resets.
+    // From Pre-active on TIM12, TIM34, PRD12, PRD34 and WDTCR below the key take no writes (29.1.6.4); in
+    // Active and Service TGCR and TCR take none either (an inference from "disabled only by a watchdog timeout
+    // event or by a hardware reset"; `ignored_writes` counts them all). Assumed, the manual is silent: the
+    // counter stands still outside Active and Service, and needs TCR ENAMODE12 non-zero as the other modes do.
+    // The reset is not survived here: on this board it lets go of the power hold (GP4[11] becomes an input), so
+    // the unit switches off (not seen on a SmplTrek; Hako measured it on an ELZ_1). The run stops with
+    // C6_WATCHDOG_RESET and stays stopped until the board is enabled again.
+    struct Watchdog {
+        enum State : uint8_t { Disabled, Initial, PreActive, Active, Service, Timeout };
+        State state = Disabled;
+        uint8_t cause = 0;              // of the reset: 1 the counter reached the period, 2 a wrong key
+        uint64_t services = 0;          // A5C6 then DA7E while active, each clearing the counter
+        uint64_t last_service = 0;      // the cycle of the last one, or of becoming active
+        uint64_t ignored_writes = 0;
+        uint64_t reset_cycle = 0;
+    } watchdog;
+    struct WatchdogState { uint64_t counter, period; };
+    WatchdogState watchdog_state(uint64_t cycle);
     uint32_t pending_interrupts = 0;
     void enable(bool gpio_handoff = false);
     void advance(uint64_t cycle);

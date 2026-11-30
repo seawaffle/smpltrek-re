@@ -80,7 +80,8 @@ against the stock firmware's behaviour:
 - **Board:** interrupt event routing, PSC, pin mux, GPIO, the four timers, EDMA3, SPI0 (NOR) and
   SPI1 (OLED), I2C0 and the codec's control registers, McASP0 and its DMA ring, MMCSD0 with PIO and
   EDMA (SD 2.0 SDSC, single and multiblock), UART0 (MIDI DIN) and UART1, the SYNC IN and SYNC OUT
-  pins ([MIDI and SYNC](#midi-and-sync-2026-11-20)), USB0 as a full- or high-speed device with a scripted
+  pins ([MIDI and SYNC](#midi-and-sync-2026-11-20)), TIMER64P1's watchdog mode
+  ([Hardware watchdog](#hardware-watchdog-2026-11-30)), USB0 as a full- or high-speed device with a scripted
   host ([USB device](#usb-device-and-scripted-host-2026-11-20)), the DDR controller's status registers, and the cache control registers
   (memory is coherent). One guest clock drives everything: 372 MHz CPU, 24 MHz timer 0/1 input.
 - **Unit measurements** from device sessions M1 to M3 (`experiments/README.md`): misaligned
@@ -1262,6 +1263,48 @@ both ways (emulation only, like the rest):
 These agree with the static findings HW-12, HW-18 and HW-40; they do not raise any of them to
 `observed-device`.
 
+## Hardware watchdog (2026-11-30)
+
+TIMER64P1 (`0x01C21000`) in its 64-bit watchdog mode, from SPRUH79C 29.1.6 and Figure 29-10. Nothing in the stock
+firmware uses it; Enaga arms it at start-up. Only TIMER64P1 has the mode here (it is the timer wired to the chip's
+reset); `TIMMODE` 2 on another timer still stops with "not implemented".
+
+| State | Entered by | What happens there |
+|---|---|---|
+| initial | `TGCR` low nibble `0xB` (`TIMMODE` 2, both halves out of reset) | registers are written freely; the counter stands still |
+| pre-active | `WDTCR` key `A5C6` with `WDEN` set | `TIM12`, `TIM34`, `PRD12`, `PRD34` and `WDTCR` below the key take no writes; another key than `A5C6` or `DA7E` goes back to initial |
+| active | key `DA7E` | the counter and `WDFLAG` are cleared; `TIM34:TIM12` counts the 24 MHz clock towards `PRD34:PRD12`; `TGCR` and `TCR` take no writes either |
+| service | key `A5C6` while active | still counting; `DA7E` clears the counter and returns to active (a kick) |
+| timeout | the counter reaches the period, or a key other than `A5C6` or `DA7E` is written while active or in service | `WDFLAG` set, `WDEN` cleared, and the chip resets |
+
+`DA7E` alone while active, and `A5C6` again while in service, are allowed and do nothing.
+
+**The reset.** It is not survived. A chip reset makes every GPIO an input, GP4[11] among them, which is the power
+hold on this board, so the unit switches off. `run()` returns with status `"watchdog_reset"` at the cycle of the
+reset, and every later `run()` returns the same at once, also after `reset()`, until `enable_board()` (a new
+power-on). It is a status, not a `CoreFault`: a caller that treats any status but `"budget"` as a stop sees it.
+A wrong key written from the host (`write()`) ends the same way.
+
+`watchdog_state()` gives `state` (`off`, `initial`, `pre-active`, `active`, `service`, `timeout`), `services` (kicks),
+`last_service` (the cycle of the last kick, or of becoming active), `counter` and `period` (ticks of 24 MHz),
+`ignored_writes` (dropped by the write protection) and `reset`: `None`, or `{"cycle", "cause"}` with cause
+`"timeout"` or `"key"`. The timing is exact in guest cycles and the same with eager polling or any slice size.
+
+Not as the manual says, or beyond it:
+
+- The manual protects `TIM12`, `TIM34`, `PRD12`, `PRD34` and `WDTCR`. That `TGCR` and `TCR` take no writes once
+  active is this model's reading of "it can be disabled only by a watchdog timeout event or by a hardware reset".
+- The manual does not say whether the counter runs before the active state, or whether it needs `TCR.ENAMODE12`.
+  Here it stands still until active and needs `ENAMODE12` non-zero, as the general-purpose modes do.
+- The manual says `WDFLAG` is cleared by a device reset, so the flag would not tell a restarted program why it
+  restarted. Here it stays readable from the host after the reset; no guest code runs to see it.
+- That the SmplTrek switches off at a chip reset is an inference from the power hold being a GPIO; it was not
+  seen on a unit. (On an ELZ_1, a different board with the same chip, Hako measured exactly that.)
+- `WDTINT` is not raised: the reset comes first.
+
+Tests: `tests/test_board.py`, the four `test_watchdog_*` (states and the reset cycle in three polling modes, the
+kick sequence, write protection, wrong keys from the host and from guest code).
+
 ## Register capture (2026-11-24)
 
 For comparing a firmware's drivers with the stock's, write by write. The calls (`cpu.py`):
@@ -1369,6 +1412,7 @@ differently. Each needs the unit to settle.
 |---|---|---|
 | Held load data of side B is 0 until the first side B load | side A's was 0 at the image's first two reads (M2 L9) | a low read into a side B register before any side B load; no firmware seen does it |
 | Held load data starts at 0 when an image starts | the boot loader's last loads would really be there | the first low read of an image, if before its own loads |
+| A watchdog reset switches the unit off; the watchdog counts only once active and with `ENAMODE12` set; `TGCR` and `TCR` are write-protected while it is active | SPRUH79C 29.1.6 is silent on the last three; the power hold is GP4[11], an input after a chip reset ([Hardware watchdog](#hardware-watchdog-2026-11-30)) | firmware that arms TIMER64P1's watchdog (Enaga) |
 | A period written to a running timer applies at once | the unit kept its period through 4,096 writes (M3 N4); when it takes one up is not known | none of the stock images in the stock checks; the diagnostic image's N4 |
 | The delay from an interrupt's request to its handler follows the core's own rule | on the unit it varies with the loop position by up to five cycles in another pattern (M3 N3: a repeat of six where the core gives five); period and loop length agree | code that depends on the exact cycle of an interrupt |
 | `EVTFLAG0`-`3` hold only events the models raise | the unit showed `0000011B`, `21000010`, `00000000`, `94000001` under the diagnostic image, here `0`, `00000010`, `0`, `0`; which are left by the boot loader is not known | code that polls event flags |

@@ -7,7 +7,9 @@ extern "C" {
 #endif
 
 /* Fixed-width C ABI. Python supplies decoded packets only on cache misses. */
-enum c6_status { C6_BUDGET = 0, C6_DECODE = 1, C6_RETURNED = 2, C6_FAULT = 3, C6_BREAKPOINT = 4 };
+/* C6_WATCHDOG_RESET: Timer64P1's watchdog reset the chip (c6_watchdog_stats). Not a fault; the machine stays
+   stopped, every later run returning this again, until the board is enabled anew. */
+enum c6_status { C6_BUDGET = 0, C6_DECODE = 1, C6_RETURNED = 2, C6_FAULT = 3, C6_BREAKPOINT = 4, C6_WATCHDOG_RESET = 5 };
 enum c6_permission { C6_READ = 1, C6_WRITE = 2, C6_EXECUTE = 4 };
 enum c6_operand_kind { C6_IMMEDIATE = 0, C6_REGISTER = 1, C6_MEMORY = 2, C6_PAIR = 3 };
 enum c6_memory_flag { C6_SCALED = 1, C6_PRE = 2, C6_POST = 4, C6_MINUS = 8 };
@@ -88,6 +90,11 @@ int c6_install(void *machine, uint32_t pc, uint32_t next_pc, uint32_t protected_
                const c6_instruction *instructions, uint32_t count);
 int c6_run(void *machine, uint64_t cycle_budget);
 int c6_breakpoint(void *machine, uint32_t address, uint32_t enabled);
+/* Timer64P1 as the watchdog. fields[9]: state (0 not in watchdog mode, 1 initial, 2 pre-active, 3 active,
+   4 service: A5C6 written and DA7E awaited, 5 timed out), services (A5C6 then DA7E while active), the cycle of the
+   last one (or of becoming active), the counter now, the period, writes ignored under write protection, whether
+   it reset the chip, the cycle it did, the cause (1 the counter reached the period, 2 a wrong key). */
+int c6_watchdog_stats(void *machine, uint64_t *fields);
 int c6_enable_board(void *machine);
 /* profile 0 = stock SYSTEM, 1 = bare-metal GPIO-enabled bootloader handoff. */
 int c6_enable_board_profile(void *machine, uint32_t profile);

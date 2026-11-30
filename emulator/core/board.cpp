@@ -55,7 +55,7 @@ void Board::enable(bool gpio_handoff) {
     usb_reserved_count = 0; usb_reserved_reads.clear();
     panel = PanelStream{}; panel.levels[15] = 12000;
     keys_down = 0;
-    enabled = true; accesses = 0; pending_interrupts = 0; registers.clear(); timers = {};
+    enabled = true; accesses = 0; pending_interrupts = 0; registers.clear(); timers = {}; watchdog = {};
     psc_violations.clear(); psc_logged = 0; psc_strict = false;
     deadline = 0; eager_polling = false;
     psc_deadline.fill(UINT64_MAX);
@@ -384,12 +384,80 @@ void Board::event(unsigned number) {
         if (((mux >> (((interrupt - 4) % 4) * 8)) & 127) == number) pending_interrupts |= 1u << interrupt;
     }
 }
+// Only Timer64P1 is wired to the chip's reset; TIMMODE 2 on another timer is not modelled.
+bool Board::watchdog_counting() const {
+    auto control = registers.find(TIMER[1] + 0x20);
+    return (watchdog.state == Watchdog::Active || watchdog.state == Watchdog::Service) &&
+           control != registers.end() && (control->second >> 6 & 3);
+}
+void Board::watchdog_timeout(uint64_t cycle, uint8_t cause) {
+    auto base = TIMER[1];
+    watchdog.state = Watchdog::Timeout; watchdog.cause = cause; watchdog.reset_cycle = cycle;
+    registers[base + 0x28] = (registers[base + 0x28] & ~0x4000u) | 0x8000; // WDFLAG set, WDEN cleared
+    registers[base + 0x10] = registers[base + 0x14] = 0;                   // "the timer is reset"
+    timers[1].deadline = UINT64_MAX;
+    throw ChipReset(cycle);
+}
+// A write to Timer64P1 while it is a watchdog. True if the write was dealt with here (taken or ignored).
+bool Board::watchdog_write(uint32_t off, uint32_t value, uint64_t cycle) {
+    auto base = TIMER[1]; auto &w = watchdog;
+    if (w.state == Watchdog::Disabled) return false;
+    if (w.state == Watchdog::Timeout) { w.ignored_writes++; return true; }
+    bool running = w.state == Watchdog::Active || w.state == Watchdog::Service;
+    if (off == 0x10 || off == 0x14 || off == 0x18 || off == 0x1c) {
+        if (w.state == Watchdog::Initial) return false;
+        w.ignored_writes++; return true;
+    }
+    if (off == 0x20 || off == 0x24) {
+        if (!running) return false;
+        w.ignored_writes++; return true;
+    }
+    if (off != 0x28) return false;
+    uint32_t key = value >> 16, &control = registers[base + 0x28];
+    if (w.state == Watchdog::Initial) {
+        control = (value & 0xffff4000u) | (control & ~value & 0x8000u); // WDFLAG is cleared by writing 1
+        if (key == 0xa5c6 && (control & 0x4000)) w.state = Watchdog::PreActive;
+        return true;
+    }
+    if ((value ^ control) & 0x4000) w.ignored_writes++; // WDEN is write-protected from Pre-active on
+    control = (control & 0xffffu) | (value & 0xffff0000u);
+    if (w.state == Watchdog::PreActive) {
+        if (key == 0xda7e) {
+            w.state = Watchdog::Active; w.last_service = cycle;
+            control &= ~0x8000u; registers[base + 0x10] = registers[base + 0x14] = 0;
+            timers[1].last = cycle; timers[1].fraction = 0;
+        } else if (key != 0xa5c6) w.state = Watchdog::Initial;
+        return true;
+    }
+    if (key == 0xa5c6) w.state = Watchdog::Service;
+    else if (key != 0xda7e) watchdog_timeout(cycle, 2);
+    else if (w.state == Watchdog::Service) {
+        w.state = Watchdog::Active; w.services++; w.last_service = cycle;
+        registers[base + 0x10] = registers[base + 0x14] = 0;
+        timers[1].last = cycle; timers[1].fraction = 0;
+    }
+    return true;
+}
+Board::WatchdogState Board::watchdog_state(uint64_t cycle) {
+    auto base = TIMER[1];
+    if (watchdog.state != Watchdog::Timeout) update_timer(1, cycle);
+    return {uint64_t(registers[base + 0x14]) << 32 | registers[base + 0x10],
+            uint64_t(registers[base + 0x1c]) << 32 | registers[base + 0x18]};
+}
 void Board::schedule_timer(unsigned index, uint64_t cycle) {
     auto base = TIMER[index]; auto &timer = timers[index];
     uint32_t mode = registers[base + 0x20] >> 6 & 3;
     uint32_t global = registers[base + 0x24];
     uint32_t period = registers[base + 0x18];
     uint64_t numerator = index < 2 ? 2 : 1, denominator = index < 2 ? 31 : 2;
+    if (index == 1 && watchdog.state != Watchdog::Disabled) {
+        uint64_t period64 = uint64_t(registers[base + 0x1c]) << 32 | period;
+        uint64_t counter = uint64_t(registers[base + 0x14]) << 32 | registers[base + 0x10];
+        uint64_t needed = counter < period64 ? period64 - counter : 0;
+        if (!watchdog_counting() || needed > (uint64_t(1) << 56)) timer.deadline = UINT64_MAX;
+        else timer.deadline = needed ? cycle + (needed * denominator - timer.fraction + numerator - 1) / numerator : cycle;
+        return;
+    }
     if (!(global >> 2 & 3)) { // 64-bit general-purpose timer: TIM34:TIM12 counts to PRD34:PRD12.
         uint64_t period64 = uint64_t(registers[base + 0x1c]) << 32 | period;
         uint64_t counter = uint64_t(registers[base + 0x14]) << 32 | registers[base + 0x10];
@@ -401,7 +469,7 @@ void Board::schedule_timer(unsigned index, uint64_t cycle) {
         return;
     }
     if (!mode || !(global & 1) || !period) { timer.deadline = UINT64_MAX; return; }
-    if ((global >> 2 & 3) != 1) throw std::runtime_error("timer modes other than 64-bit general-purpose and dual 32-bit unchained are not implemented");
+    if ((global >> 2 & 3) != 1) throw std::runtime_error("timer modes other than 64-bit general-purpose, dual 32-bit unchained and Timer64P1's watchdog are not implemented");
     uint64_t counter = registers[base + 0x10];
     uint64_t needed = counter < period ? period - counter : uint64_t(period) + 1;
     timer.deadline = cycle + (needed * denominator - timer.fraction + numerator - 1) / numerator;
@@ -412,6 +480,18 @@ void Board::update_timer(unsigned index, uint64_t cycle) {
     uint32_t mode = registers[base + 0x20] >> 6 & 3;
     uint32_t period = registers[base + 0x18];
     uint64_t numerator = index < 2 ? 2 : 1, denominator = index < 2 ? 31 : 2;
+    if (index == 1 && watchdog.state != Watchdog::Disabled) {
+        if (!watchdog_counting()) { timer.last = cycle; timer.fraction = 0; return; }
+        uint64_t period64 = uint64_t(registers[base + 0x1c]) << 32 | period;
+        uint64_t old = uint64_t(registers[base + 0x14]) << 32 | registers[base + 0x10];
+        uint64_t expiry = timer.deadline; // set when the counter was last scheduled: the cycle of the match
+        uint64_t elapsed = (cycle - timer.last) * numerator + timer.fraction;
+        uint64_t total = old + elapsed / denominator; timer.fraction = elapsed % denominator; timer.last = cycle;
+        if (total >= period64) watchdog_timeout(std::min(expiry, cycle), 1);
+        registers[base + 0x10] = uint32_t(total); registers[base + 0x14] = uint32_t(total >> 32);
+        schedule_timer(index, cycle);
+        return;
+    }
     if (!(registers[base + 0x24] >> 2 & 3)) { // 64-bit general-purpose timer
         uint64_t period64 = uint64_t(registers[base + 0x1c]) << 32 | period;
         if (!mode || (registers[base + 0x24] & 3) != 3 || !period64) { timer.last = cycle; return; }
@@ -635,10 +715,13 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
         auto off = address - TIMER[i];
         if (!timer_register(off)) throw unknown(address);
         update_timer(i, cycle);
+        if (i == 1 && watchdog_write(off, value, cycle)) { schedule_timer(i, cycle); return; }
         if (off == 0x44) registers[address] = (value & 0x50005u) | (registers[address] & ~(value & 0xa000au) & 0xa000au);
         else registers[address] = value;
         if (off == 0x24 && !(value & 1)) { registers[TIMER[i] + 0x10] = 0; timers[i].fraction = 0; }
         if (off == 0x24 && !(value & 2)) registers[TIMER[i] + 0x14] = 0; // TIM34 held in reset
+        if (i == 1 && off == 0x24) // TIMMODE 2 with both halves out of reset: the watchdog's Initial state
+            watchdog.state = (value & 0xf) == 0xb ? Watchdog::Initial : Watchdog::Disabled;
         schedule_timer(i, cycle); return;
     }
     uint32_t off = address - INTC;
