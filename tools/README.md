@@ -23,7 +23,7 @@
 - `sonicware_integrity.py` — descriptor-based modern-container parser and recovered
   IEEE CRC-32 verifier. Validated across all eight SmplTrek and three Lofi-12 XT
   releases here. Example:
-  `python3 -B tools/sonicware_integrity.py verify --profile smpltrek firmware/smpltrek/*.zip` (profiles: `smpltrek`, `lofi12`, `cydrums`, `elz1play`, `liven8bit`, `livenlofi12`, `livenxfm`; `.syx` inputs are unwrapped first, see below)
+  `python3 -B tools/sonicware_integrity.py verify --profile smpltrek firmware/smpltrek/*.zip` (profiles: `smpltrek`, `lofi12`, `cydrums`, `elz1play`, `liven8bit`, `livenlofi12`, `livenxfm`; `.syx` inputs are unwrapped first, see below; `elz1` verifies the original ELZ_1's legacy layout, 22 fields in its seven releases, and cannot reseal)
   from the repository root. `derive` independently fits per-image seeds;
   `reseal --profile smpltrek INPUT.bin OUTPUT.bin` repairs CRCs into a new local
   file (children before parent), with no device access. Resealed files are

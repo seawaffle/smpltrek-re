@@ -63,11 +63,50 @@ def synthetic_container(family=5):
     return data + pmtd + mmtd
 
 
+def legacy_container(kinds=(1, 2, 3)):
+    """A sealed legacy-layout (original ELZ_1) cmtd of synthetic bytes: a bmtd with its header at the end, then
+    images with tag, version, size and CRC first."""
+    images = []
+    for kind in kinds:
+        tag, body = {1: b"bmtd", 2: b"pmtd", 3: b"mmtd"}[kind], bytes(range(kind, kind + 50))
+        head = bytearray(struct.pack("<4s6I", tag, kind, 0, 9, 28 + len(body), 0, 0xFFFFFFFF))
+        struct.pack_into("<I", head, 20, zlib.crc32(bytes(head) + body))
+        images.append((kind, body + bytes(head) if kind == 1 else bytes(head) + body))
+    offset = 20 + 24 * len(images)
+    data = bytearray(struct.pack("<4s4I", b"cmtd", 1, 0, 0, len(images)))
+    for kind, image in images:
+        data += struct.pack("<6I", kind, kind, 0, 9, offset, len(image))
+        offset += len(image)
+    data += b"".join(image for _, image in images)
+    struct.pack_into("<I", data, 12, zlib.crc32(bytes(data)))
+    return bytes(data)
+
+
 class SyntheticIntegrityTests(unittest.TestCase):
     """The corpus tests' mechanics on a synthetic container; these run on a fresh clone without firmware/."""
 
     def setUp(self):
         self.sealed = integrity.reseal(synthetic_container(), "smpltrek")
+
+    def test_legacy_layout_verified_not_parsed_as_modern(self):
+        data = legacy_container()
+        results = integrity.verify_legacy(data)
+        self.assertEqual([(i.tag, i.version) for i, _, _ in results],
+                         [("cmtd", ()), ("bmtd", (1, 0, 9)), ("pmtd", (2, 0, 9)), ("mmtd", (3, 0, 9))])
+        self.assertTrue(all(stored == calculated for _, stored, calculated in results))
+        with self.assertRaises(ValueError):
+            integrity.parse(data)
+        with self.assertRaises(ValueError):
+            integrity.parse_legacy(self.sealed)
+        bad = bytearray(data)
+        bad[-40] ^= 1                              # in the last image's body: its CRC and the container's fail
+        self.assertEqual([stored == calculated for _, stored, calculated in integrity.verify_legacy(bad)],
+                         [False, True, True, False])
+        for offset, value in ((4, 5), (16, 9), (20, 4), (36, 0), (40, 77)):
+            bad = bytearray(data)
+            struct.pack_into("<I", bad, offset, value)
+            with self.assertRaises(ValueError):
+                integrity.parse_legacy(bad)
 
     def test_parse_layout(self):
         images = integrity.parse(self.sealed)
@@ -326,6 +365,15 @@ class IntegrityTests(unittest.TestCase):
                 integrity.parse(bad)
         with self.assertRaises(ValueError):
             integrity.parse(firmware("firmware/other/ELZ_1 v7.0.zip"))
+
+    @needs_set("other/ELZ_1 v*.zip", 7)
+    def test_legacy_elz1_releases(self):
+        fields = 0
+        for path in sorted((BINS / "other").glob("ELZ_1 v*.zip")):
+            for image, stored, calculated in integrity.verify_legacy(firmware(path.relative_to(ROOT))):
+                self.assertEqual(stored, calculated, f"{path.name} {image.tag}")
+                fields += 1
+        self.assertEqual(fields, 22)               # seven containers, seven pmtd, seven mmtd, v6.0's bmtd
 
     @needs("firmware/smpltrek/SmplTrek v3.2.174.zip")
     def test_independent_bitwise_crc(self):

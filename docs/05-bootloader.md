@@ -371,3 +371,7 @@ per-product CRC seeds. What it offers: a second sample for the static claims
 above (which checks are old, which arrived with the seeded format), and the only field evidence that
 the kind-1 BOOT update path has ever run on a shipped product. What it does not offer: anything about
 this unit's BOOT 1.0.17 beyond what the dump already shows, and nothing flashable.
+
+External device report (2026-11-30, Hako, `docs/17-elz1.md` section H): on an ELZ_1, holding OSCILLATOR at power-on
+gives the boot menu (USB MSC, SYSTEM UPDATE), and SYSTEM UPDATE flashed a third-party legacy-layout file and later
+Sonicware's own. Which BOOT version that unit carries is not stated.

@@ -239,6 +239,11 @@ Mapped in `docs/06-audio-engine.md`, claims AUD-1..AUD-12 (2026-11-17).
   and the adapter in, B-DEVICE (bit 7) reads 0 and HOST-MODE (bit 2) 1. VBUS (bits 4:3) reaching "above VBUS valid"
   with no other supply shows DRVVBUS powers VBUS; a meter on the adapter's VBUS gives the voltage. Clear SESSION
   afterwards. D (the current limit: B)
+  On another board: Hako runs the original ELZ_1's USB0 as a host through TinyUSB's MUSB driver (external report,
+  2026-11-30, `docs/17-elz1.md` section H; its changes to the driver are listed in its `sdk/ext/README.md`: the
+  DA8xx wrapper's interrupt registers, four endpoints, no NAK limit on bulk pipes with a retry, and mass-storage
+  result checks). That unit powers its port in host mode, by a line Hako has not found. It shows the controller and
+  a TinyUSB port work as a host on this chip; it says nothing about this board's ID and VBUS wiring.
 - Card-reader mode past its CPPI DMA start: the high-speed enumeration (it sets HSEN: POWER = 0x20 then 0x60,
   emulated, `docs/stock-register-writes/`), the generic-RNDIS transfers and the remount on leaving the mode. The
   emulator models no CPPI DMA. D (with a USB analyser), Sim (CPPI model)
@@ -246,6 +251,9 @@ Mapped in `docs/06-audio-engine.md`, claims AUD-1..AUD-12 (2026-11-17).
   load every 125 µs. The channel counts in `04-hardware-access.md` "USB audio channel capacity" are arithmetic on
   the TRM's limits. Device check: a test image that enumerates a high-speed UAC2 device with one 1024-byte
   isochronous IN endpoint and counts dropped microframes. D, Sim (CPPI model)
+  One outside data point for high speed on this controller: Hako keeps the ELZ_1's host mode at full speed because
+  at high speed "the reads failed now and then" (its `sdk/ext/README.md`, no cause given; external report,
+  2026-11-30). That is host mode on a different board, so it does not answer the question here.
 
 ### MIDI and SYNC
 - The MIDI receive handler bodies per product; MIDI word [2] in Lofi and CyDrums. `01-platform-map.md` "MIDI". S
@@ -289,9 +297,13 @@ Mapped in `docs/06-audio-engine.md`, claims AUD-1..AUD-12 (2026-11-17).
 - Still open after the 2026-11-23 profiles (`docs/14-other-products.md`, each profile's open list): how the Liven
   pots and battery are read (LIV-11); the Liven peripheral clock; ELZ_1 play and MINIMAL audio block size, VID/PID and
   what the Timer2 + EDMA CC1 GPIO DMA drives (ELP-7); how MINIMAL's RAM disk is saved; the original ELZ_1's
-  toolchain version (ELZ-12), codec part and flash map.
+  toolchain version (ELZ-12), exact codec part and the flash map below 0x800000. Hako's measurements on a unit
+  (external report, 2026-11-30, `docs/17-elz1.md` section H) give the original ELZ_1's flash size, FAT volume
+  position, panel colour order, key, button, encoder, LED, battery and power lines, audio clocks and sync paths;
+  still open there: what GP5[13..15], GP4[11] and GP4[15] are, and how the port is powered in host mode.
 - ELZ_1 v7.0 rev-1 header variant. Since 2026-11-23 `mmtd2elf.mmtd_sections` reads the legacy images'
-  sections, so every analysis tool can read them; the integrity parser still rejects the layout.
+  sections, so every analysis tool can read them; since 2026-11-30 `sonicware_integrity.py verify --profile elz1`
+  checks the layout's CRCs (the modern parser still rejects it).
 - Which DSP part (2026-11-18, INT-16, INT-17): every image was built for the C6742/C6746/C6748 class. ELZ_1 and ELZ_1
   play drive the LCD controller, so need a C6748. SmplTrek, Lofi-12 XT, CyDrums and MINIMAL need at least a C6746. The
   Liven code fits all three, the C6742 included, and the firmware cannot narrow it further; only a board photo can.
