@@ -1,6 +1,6 @@
 {
   "format": "smpltrek-claims/1",
-  "updated": "2026-11-30",
+  "updated": "2026-12-01",
   "scope": "All device-level claims come from ONE unit, bootloader v1.0.17, unless noted. Seeds, checks and bootloader behaviour may differ on other units or bootloader versions.",
   "statuses": {
     "observed-device": "Seen on hardware; evidence pinned (photo, transcript, or recorded artifact hash plus the operator's observation).",
@@ -88,7 +88,7 @@
       "status": "inferred-static",
       "confidence": "medium",
       "evidence": ["BOOT 1.0.17: 0xC7095110 (status & 0xC3), 0xC70952CC (set), 0xC7095394 (check at BOOT MODE entry); flash commands 0x05, 0x15, 0x01"],
-      "notes": "That BP=0011 + TB covers exactly 256 KiB assumes a 128 Mbit Macronix part (0x15 read-configuration convention). 2026-11-17: both devices answer 9F with C2 20 18 (Macronix, 128 Mbit) and device 0 reads BP = 0011, TB = 1 (HW-54); the exact part suffix is not known. The SYSTEM and content areas are not protected by this."
+      "notes": "That BP=0011 + TB covers exactly 256 KiB assumes a 128 Mbit Macronix part (0x15 read-configuration convention). 2026-11-17: both devices answer 9F with C2 20 18 (Macronix, 128 Mbit) and device 0 reads BP = 0011, TB = 1 (HW-54); the exact part suffix is not known. The SYSTEM and content areas are not protected by this. 2026-12-01, external report R2: the two flashes of an opened Lofi-12 XT are marked MX25L12833F M2I-10G (photograph, HW-76); this unit's marking is still unseen, and the BP/TB reading should be checked against that part's data sheet."
     },
     {
       "id": "INT-8",
@@ -124,7 +124,7 @@
       "status": "inferred-static",
       "confidence": "high",
       "evidence": ["C674x fetch-packet signature test (tools/sonicware_triage.py)", "HAL::FlashMemoryDriver select-device routine 0xC15DFE68", "teardown photos (not published)"],
-      "notes": "Chip marking (C6748 vs C6746/42) per Reddit teardown only. 2026-11-18: the code needs at least a C6746 (USB0, MMC/SD0, SPI0, UART1/2, I2C1) and nothing in it needs a C6748 over a C6746 (INT-16). 2026-11-17: the flash half is observed on this unit (HW-54: both devices answer 9F with C2 20 18, 128 Mbit each); the status stays inferred-static for the DSP part, whose marking on this unit is not seen."
+      "notes": "Chip marking (C6748 vs C6746/42) per Reddit teardown only. 2026-11-18: the code needs at least a C6746 (USB0, MMC/SD0, SPI0, UART1/2, I2C1) and nothing in it needs a C6748 over a C6746 (INT-16). 2026-11-17: the flash half is observed on this unit (HW-54: both devices answer 9F with C2 20 18, 128 Mbit each); the status stays inferred-static for the DSP part, whose marking on this unit is not seen. 2026-12-01, external report R2 (experiments/sessions/R2-lofi12xt-teardown.md): a published photograph of an opened Lofi-12 XT's CPU module shows TMS320C6748EZWT, two MX25L12833F and an EtronTech EM68C16CWQG-25H DDR2 (HW-76). That is another unit of another product of the family, not this one."
     },
     {
       "id": "HW-2",
@@ -552,7 +552,7 @@
       "status": "observed-device",
       "confidence": "high",
       "evidence": ["M1 bench session, 2026-11-16, image 0.3.1 (bare-metal test image, not published; SHA-256 6479376788a7bf96c6d68ddcbb0c51b43c5354508eb93afaf06bea050613f7e6), step C1 (opcodes limited to 9F, 05, 15 by an allow-list), photographed; experiments/sessions/M1-bench.md \"Results\"", "expected values registered before the session: manufacturer C2, capacity code 18 per 128 Mbit device, status bits 2-3 and configuration bit 3 set on the boot device (BP = 0011, TB = 1)"],
-      "notes": "2026-11-17. Device 0's status bits 2-3 (BP = 0011) and configuration bit 3 (TB = 1) are exactly the boot-area protection check 10 predicted from the bootloader (bottom-area protect over device 0); configuration bits 0-2 = 111 on both are the output-driver-strength field on MX25L parts (inference from the Macronix family layout). C2 20 18 fits the MX25L128x5 family; the exact part suffix is not given by the ID. The app never changes the protect bits (static, 04-hardware-access.md \"SPI flash on SPI0\"), so a write below the protected boundary on device 0 would be refused by the part."
+      "notes": "2026-11-17. Device 0's status bits 2-3 (BP = 0011) and configuration bit 3 (TB = 1) are exactly the boot-area protection check 10 predicted from the bootloader (bottom-area protect over device 0); configuration bits 0-2 = 111 on both are the output-driver-strength field on MX25L parts (inference from the Macronix family layout). C2 20 18 fits the MX25L128x5 family; the exact part suffix is not given by the ID. 2026-12-01, external report R2: an opened Lofi-12 XT carries two MX25L12833F M2I-10G (photograph, HW-76), a part that answers this ID; this unit is not opened. The app never changes the protect bits (static, 04-hardware-access.md \"SPI flash on SPI0\"), so a write below the protected boundary on device 0 would be refused by the part."
     },
     {
       "id": "HW-55",
@@ -1623,6 +1623,18 @@
         "USB 2.0 specification Table 5-4 and section 5.6.4 (full-speed bus share)"
       ],
       "notes": "2026-11-25. Arithmetic on documented limits; the full-speed shared-bus figure (about 13 channels at 16 bits, in and out combined) is an estimate. High-speed isochronous on this board and the CPU or DMA cost are device questions (UNKNOWNS.md \"USB\"). docs/04-hardware-access.md \"USB audio channel capacity\"."
+    },
+    {
+      "id": "HW-76",
+      "area": "hardware",
+      "claim": "One opened Lofi-12 XT (external report R2, another person's unit) carries on its CPU module a DSP marked TMS320C6748EZWT, a 24.000 MHz crystal, an EtronTech EM68C16CWQG-25H DDR2 and two SPI flashes marked MXIC MX25L12833F M2I-10G at IC300 and IC301. Its main board (405-VTOR-3849B, 28-AUG-2023) names the lines of a 32-pin connector to the CPU module: SYNC_IN/OUT, MIDI_RX/TX, OLED_DC, SPI0_MOSI, SPI0_SCK, SPI0_/CS3, UART_TX1/RX1, SPI1_/CS0, SPI1_MOSI, SPI1_SCK, VUSB, OE, USB_DM/DP, SD_/EN, SD_DET, SD_DATA0-3, SD_CLK, SD_CMD, TP1, TP2.",
+      "status": "observed-device",
+      "confidence": "medium-high",
+      "evidence": [
+        "photographs published at https://git.dejvino.cz/dejvino/lofi-12xt-firmware (commit 1eb6ba6): docs/photos/core-module-top.jpg, ic300-ic301-closeup.jpg, uart-zoom.jpg; markings and silkscreen read here 2026-12-01 (experiments/sessions/R2-lofi12xt-teardown.md)",
+        "the same repository's container rule (CRC-32 from 0 with bytes 8..11 replaced by 0xC27C6282) reproduces the stored CRC of the three Lofi-12 XT files in firmware/lofi12, as does this repository's seed 8061B03E"
+      ],
+      "notes": "2026-12-01. Not this repository's unit and not a SmplTrek: an exception to the file's one-unit scope, observed only through another person's photographs. Whether SmplTrek and CyDrums boards carry the same parts and revision is not known. Inference made here, not traced on a board: SD_/EN is GP4[1] (driven low by sd_card_hw_init) and SD_DET is GP4[0]; UART_TX1/RX1 is the panel MCU link; the SPI1 lines and OLED_DC are the display. SPI0_/CS3 and OE are not explained by the stock firmware, which muxes only SPI0 SCS0 and SCS1. Reported by the same author from flash reads that are not published (so not part of this claim): a bootloader build with 10 AIS section loads at 0xC7074630..0xC70B0598 and entry 0xC70A28A0, version not given; device 1 starting with an AILS header and holding RIFF files from 0x8007E0."
     }
   ]
 }

@@ -135,7 +135,11 @@ passes (static).
 
 - What the screen shows when normal boot refuses an image (no marker, or bad magic). Testing it means destroying
   the installed SYSTEM on purpose, so it is left untested.
-- Whether WP# hardware-locks the boot area, and the flash's exact part suffix.
+- Whether WP# hardware-locks the boot area, and the flash's exact part suffix on this unit. An opened Lofi-12 XT
+  carries two MX25L12833F (external report [R2](experiments/sessions/R2-lofi12xt-teardown.md), photograph).
+- Recovery with hardware tools. Nothing here was done with the unit open. Report R2's author read both flashes
+  of a Lofi-12 XT in circuit with an external programmer and documents the procedure; a full read taken that way
+  while the unit works is what a later write-back would need. Not tried here, and no write-back is reported.
 - The panel MCU's own boot code. The bootloader can program the MCU but has no command to read it back, so the MCU
   firmware can't be dumped this way (static).
 - Units with a bootloader other than 1.0.17.
