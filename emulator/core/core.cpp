@@ -2432,7 +2432,7 @@ public:
         }
         if (cycles >= board.next_event()) board.advance(cycles);
         if (held_cycle && cycles >= held_cycle) release_held();
-        if (board.pending_interrupts & Board::EXCEP_PENDING) regs[83] |= 2; // EFR.EXF: stays until ECR clears it
+        if (board.pending_interrupts & Board::EXCEP_PENDING) regs[83] |= 0x40000000u; // EFR.EXF (bit 30): stays until ECR clears it
         regs[66] |= board.pending_interrupts & ~Board::EXCEP_PENDING; board.pending_interrupts = 0;
         if (sat_due && cycles >= sat_due) [[unlikely]] { regs[64] |= 0x200; regs[88] |= sat_units; sat_due = 0; sat_units = 0; }
         if (pending_count) {
@@ -2632,9 +2632,9 @@ public:
         if (loop.kind == C6_SPLOOPW) return loop.history >> 3 & 1; // This cycle is not in the history yet.
         return loop.ilc >= loop.boundary / loop.ii;
     }
-    // The external exception EXCEP (SPRUFE8B 6.1.1.3, 6.3.2): pending in EFR.EXF and enabled by IER.NMIE, TSR.GEE
+    // The external exception EXCEP (SPRUFE8B 6.1.1.3, 6.3.2): pending in EFR.EXF (bit 30; bit 1 is IXF) and enabled by IER.NMIE, TSR.GEE
     // and TSR.XEN. Neither GIE nor the rest of IER matters, and nothing architectural holds it back.
-    bool exception_ready() const { return (regs[83] & 2) && (regs[65] & 2) && (regs[72] & 0xc) == 0xc; }
+    bool exception_ready() const { return (regs[83] & 0x40000000u) && (regs[65] & 2) && (regs[72] & 0xc) == 0xc; }
     // Entry (SPRUFE8B 6.3.3, Tables 6-2 and 6-3): NRP = the first packet not executed, NTSR = TSR with IB if this
     // was not an interruptible point, SPLX if it ended an SPLOOP, and HWE; TSR: GIE, SGIE, XEN, CXM, INT and SPLX
     // cleared, EXC set; CSR.GIE and IER.NMIE cleared; the NMI/exception vector after 9 cycles of overhead. EXF

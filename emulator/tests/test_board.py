@@ -1968,7 +1968,7 @@ class Board(unittest.TestCase):
         cpu.map(0x2000, 4096, 7)
         self.install_handler(cpu, 1, handler)
         for name, value in (("istp", 0x2000), ("tsr", tsr), ("ier", ier), ("csr", 0x100),
-                            ("a10", 0x01800040), ("a11", 1 << self.EVT), ("b10", 2)):
+                            ("a10", 0x01800040), ("a11", 1 << self.EVT), ("b10", 1 << 30)):
             cpu.set_register(name, value)
         self.put(cpu, 0x01800040, 1 << self.EVT)
         self.put(cpu, 0x018000c0, 0xffffffff & ~(1 << self.EVT))
@@ -1990,7 +1990,7 @@ class Board(unittest.TestCase):
                 state = step(2)                                           # the match at cycle 120; taken the cycle after
                 self.assertEqual((state["exception_count"], state["exception_blocked_count"]), (1, 0))
                 r = state["registers"]
-                self.assertEqual(r["efr"], 2)                             # EXF, until ECR clears it
+                self.assertEqual(r["efr"], 1 << 30)                       # EXF (bit 30), until ECR clears it
                 self.assertEqual(r["ntsr"], 0x1000c)                      # TSR as it was (GEE, XEN), HWE; IB and SPLX clear
                 self.assertEqual(r["tsr"], 0x404)                         # EXC set; GEE kept; XEN, GIE cleared
                 self.assertEqual((r["ier"] & 2, r["csr"] & 1), (0, 0))    # NMIE cleared
@@ -2015,13 +2015,13 @@ class Board(unittest.TestCase):
         # XEN clear: the flag waits in EFR, and the exception is taken as soon as XEN is set.
         with self.exception_machine(self.RESUME, self.STRAIGHT, period=60, tsr=4) as cpu:
             state = cpu.run(200)
-            self.assertEqual((state["exception_count"], state["registers"]["efr"]), (0, 2))
+            self.assertEqual((state["exception_count"], state["registers"]["efr"]), (0, 1 << 30))
             cpu.set_register("tsr", 0xc)
             self.assertEqual(cpu.run(2)["exception_count"], 1)
         # NMIE clear, as inside a handler: the same.
         with self.exception_machine(self.RESUME, self.STRAIGHT, period=60, ier=1) as cpu:
             state = cpu.run(200)
-            self.assertEqual((state["exception_count"], state["registers"]["efr"]), (0, 2))
+            self.assertEqual((state["exception_count"], state["registers"]["efr"]), (0, 1 << 30))
             cpu.set_register("ier", 3)
             self.assertEqual(cpu.run(2)["exception_count"], 1)
         # GEE clear: never.
