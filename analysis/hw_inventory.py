@@ -57,7 +57,7 @@ PERIPHERALS = [
     (0x01C21000, 0x1000, "TIMER64P1"),
     (0x01C22000, 0x1000, "I2C0"),
     (0x01C23000, 0x1000, "RTC"),
-    (0x01C34000, 0x4000, "PRU"),
+    (0x01C30000, 0x10000, "PRU"),          # the whole PRUSS slave port (SPRUH79C 12.8.1): RAMs, INTC, both cores
     (0x01C40000, 0x1000, "MMCSD0"),
     (0x01C41000, 0x1000, "SPI0"),
     (0x01C42000, 0x1000, "UART0"),
@@ -211,6 +211,8 @@ def main():
     parser.add_argument("input", type=Path, help="official update .zip, .bin or .syx")
     parser.add_argument("--symbols", type=Path, help="symbols JSON for the same image (function names)")
     parser.add_argument("--json", type=Path, help="also write the full result as JSON")
+    parser.add_argument("--unused", action="store_true",
+                        help="also list the blocks of the memory map that no code constant addresses")
     args = parser.parse_args()
     (_, data), = list(integrity.inputs([args.input]))
     entry, sections, legacy = image_sections(data)
@@ -235,6 +237,13 @@ def main():
         print("initialised data words equal to a peripheral base:")
         for address, w, pname in words:
             print(f"    {address:#010x}: {w:#010x} {pname}")
+    if args.unused:
+        used = {pname for _, pname in hits}
+        print("blocks no code constant addresses (not found by this method; see the limits above):")
+        for base, size, pname in PERIPHERALS:
+            if pname not in used:
+                in_data = "  (base in initialised data)" if any(p == pname for _, _, p in words) else ""
+                print(f"    {base:#010x}-{base + size - 1:#010x}  {pname}{in_data}")
     # Code constants only: the data words include SYS/BIOS's generated device tables, which list every timer of
     # the DA850 class (Timer0-3) for C6742, C6746 and C6748 alike (bios_6_76_03_01 timers/timer64/Timer.xs).
     parts = possible_parts({p for _, p in hits})

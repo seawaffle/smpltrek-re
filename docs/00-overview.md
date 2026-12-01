@@ -45,6 +45,7 @@ which installs an update from the card even when the installed system does not s
 | [14-other-products](14-other-products.md) | The other Sonicware products side by side (Liven line, original ELZ_1, ELZ_1 play, MINIMAL), static only |
 | [15-liven](15-liven.md), [16-elz1-play-minimal](16-elz1-play-minimal.md), [17-elz1](17-elz1.md) | Per-product static profiles: image, tasks, hardware use, formats and protocols (the Liven SysEx backup), release history |
 | [18-cydrums-wavetables-howto](18-cydrums-wavetables-howto.md) | Step by step: replacing CyDrums wavetables with your own (`tools/cydrums_wavetables.py`) |
+| [19-unused-chip-features](19-unused-chip-features.md) | Parts of the DSP chip the stock firmware never uses (PRU cores, memory protection, spare timers and DMA, ...), each with its manual reference |
 
 Evidence levels used throughout:
 - **device**: seen on the unit (recorded in [experiments/](../experiments/README.md));
