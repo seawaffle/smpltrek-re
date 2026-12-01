@@ -56,6 +56,7 @@ void Board::enable(bool gpio_handoff) {
     panel = PanelStream{}; panel.levels[15] = 12000;
     keys_down = 0;
     enabled = true; accesses = 0; pending_interrupts = 0; registers.clear(); timers = {}; watchdog = {};
+    excep_line = false;
     psc_violations.clear(); psc_logged = 0; psc_strict = false;
     deadline = 0; eager_polling = false;
     psc_deadline.fill(UINT64_MAX);
@@ -383,6 +384,14 @@ void Board::event(unsigned number) {
         uint32_t mux = registers[INTC + 0x104 + ((interrupt - 4) / 4) * 4];
         if (((mux >> (((interrupt - 4) % 4) * 8)) & 127) == number) pending_interrupts |= 1u << interrupt;
     }
+    excep_update();
+}
+void Board::excep_update() {
+    bool level = false;
+    for (unsigned i = 0; i < 4; i++)
+        level |= (registers[INTC + i * 4] & ~registers[INTC + 0xc0 + i * 4] & (i ? ~0u : ~0xfu)) != 0;
+    if (level && !excep_line) pending_interrupts |= EXCEP_PENDING;
+    excep_line = level;
 }
 // Only Timer64P1 is wired to the chip's reset; TIMMODE 2 on another timer is not modelled.
 bool Board::watchdog_counting() const {
@@ -730,7 +739,7 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
             for (unsigned bit = 0; bit < 32; bit++) if (value & (1u << bit)) event(((off - 0x20) / 4) * 32 + bit);
             return;
         }
-        if (group(off, 0x40)) { registers[INTC + off - 0x40] &= ~value; return; }
+        if (group(off, 0x40)) { registers[INTC + off - 0x40] &= ~value; excep_update(); return; }
         if (group(off, 0x80) || group(off, 0xc0) || (0x104 <= off && off <= 0x10c && !(off & 3))) {
             uint32_t previous = registers[address];
             registers[address] = off >= 0x104 ? value & 0x7f7f7f7f : value;
@@ -738,6 +747,7 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
                 try { reserved_guard(); }
                 catch (...) { registers[address] = previous; throw; }
             }
+            if (group(off, 0xc0)) excep_update();
             return;
         }
         throw unknown(address);

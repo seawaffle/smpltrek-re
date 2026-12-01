@@ -88,6 +88,7 @@ class CPU:
             "gpio_input": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32]),
             "key_input": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32]),
             "interrupt_count": (C.c_uint64, [C.c_void_p]),
+            "exception_count": (C.c_uint64, [C.c_void_p, C.c_uint32]),
             "loop_interrupt_count": (C.c_uint64, [C.c_void_p]),
             "fast_forward": (C.c_int, [C.c_void_p, C.c_uint32]),
             "fast_forward_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
@@ -377,6 +378,10 @@ class CPU:
         self.checked(self.lib.c6_get_state(self.handle, C.byref(result)))
         return {"pc": result.pc, "cycles": result.cycles, "packets": result.packets,
                 "interrupt_count": self.lib.c6_interrupt_count(self.handle),
+                # External exceptions (EXCEP) taken, and those of them taken where no return is possible
+                # (NTSR.IB or NTSR.SPLX set: branch delay slots, a loop buffer). Not in interrupt_count.
+                "exception_count": self.lib.c6_exception_count(self.handle, 0),
+                "exception_blocked_count": self.lib.c6_exception_count(self.handle, 1),
                 "loop_interrupt_count": self.lib.c6_loop_interrupt_count(self.handle),
                 "status": STATUSES[result.status], "idle_cycles": result.idle_cycles,
                 "pending_writes": result.pending_writes, "pending_branches": result.pending_branches,

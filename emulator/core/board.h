@@ -125,7 +125,13 @@ public:
     } watchdog;
     struct WatchdogState { uint64_t counter, period; };
     WatchdogState watchdog_state(uint64_t cycle);
+    // Bits 4-15: CPU interrupts whose events arrived. Bit 1 (EXCEP_PENDING): a rising edge of EXCEP, the output
+    // of the exception combiner (SPRUFK5A 7.2.4): the OR of EVTFLAG & ~EXPMASK over events 4-127. The CPU sees
+    // only the 0 to 1 transition, so a second unmasked event while the line is high raises nothing new.
+    static constexpr uint32_t EXCEP_PENDING = 2;
     uint32_t pending_interrupts = 0;
+    bool excep_line = false;
+    void excep_update();
     void enable(bool gpio_handoff = false);
     void advance(uint64_t cycle);
     // Eager polling is the every-cycle reference, including during CPU waits.

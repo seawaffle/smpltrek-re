@@ -1958,6 +1958,132 @@ class Board(unittest.TestCase):
             address = start + index * 4
             cpu.install(address, address + 4, False, address & ~31, 32, (Instruction * 1)(instruction(address, text)))
 
+    T2, EVT = 0x01f0c000, 25                                              # TIMER64P2 and its event, T64P2_TINTALL
+
+    def exception_machine(self, handler, program=None, period=5000, tsr=0xc, ier=3):
+        """A program at 0x1000, the exception handler at the NMI vector (ISTP + 0x20), and TIMER64P2's event
+        routed only to EXCEP through the exception combiner. A10, A11 and B10 hold what a handler needs to clear
+        the event (EVTCLR0's address and bit) and EFR.EXF."""
+        cpu = self.machine(program)
+        cpu.map(0x2000, 4096, 7)
+        self.install_handler(cpu, 1, handler)
+        for name, value in (("istp", 0x2000), ("tsr", tsr), ("ier", ier), ("csr", 0x100),
+                            ("a10", 0x01800040), ("a11", 1 << self.EVT), ("b10", 2)):
+            cpu.set_register(name, value)
+        self.put(cpu, 0x01800040, 1 << self.EVT)
+        self.put(cpu, 0x018000c0, 0xffffffff & ~(1 << self.EVT))
+        for offset, value in ((0x20, 0), (0x18, period), (0x10, 0), (0x24, 5), (0x20, 0x80)):
+            self.put(cpu, self.T2 + offset, value)                        # 186 MHz: a tick is two cycles
+        return cpu
+
+    RESUME = ["stw .D1T1 a11,*a10", "mvc .S2 b10,ecr", "add .L1 1,a8,a8", "b .S2 nrp", "nop 5"]
+    STRAIGHT = ["nop 9"] * 40                                             # no branch for 360 cycles: interruptible
+
+    def test_external_exception_is_taken_with_gie_clear_and_resumes(self):
+        observed = []
+        for eager, sliced in ((False, False), (True, False), (False, True)):
+            with self.subTest(eager=eager, sliced=sliced), self.exception_machine(self.RESUME, self.STRAIGHT, period=60) as cpu:
+                cpu.board_eager_polling(eager)
+                step = lambda n: [cpu.run(1) for _ in range(n)][-1] if sliced else cpu.run(n)
+                state = step(119)
+                self.assertEqual((state["exception_count"], state["registers"]["efr"]), (0, 0))
+                state = step(2)                                           # the match at cycle 120; taken the cycle after
+                self.assertEqual((state["exception_count"], state["exception_blocked_count"]), (1, 0))
+                r = state["registers"]
+                self.assertEqual(r["efr"], 2)                             # EXF, until ECR clears it
+                self.assertEqual(r["ntsr"], 0x1000c)                      # TSR as it was (GEE, XEN), HWE; IB and SPLX clear
+                self.assertEqual(r["tsr"], 0x404)                         # EXC set; GEE kept; XEN, GIE cleared
+                self.assertEqual((r["ier"] & 2, r["csr"] & 1), (0, 0))    # NMIE cleared
+                self.assertTrue(0x1000 <= r["nrp"] < 0x10a0 and r["nrp"] % 4 == 0)
+                self.assertEqual(self.get(cpu, 0x018000e0), 1 << self.EVT)   # MEXPFLAG0
+                nrp, entered = r["nrp"], state["cycles"]
+                while cpu.state()["pc"] != 0x2020:
+                    cpu.run(1)
+                self.assertEqual(cpu.state()["cycles"] - entered, 8)      # nine cycles of overhead from the cycle it was taken
+                state = step(40)
+                r = state["registers"]
+                self.assertEqual((r["a8"], r["efr"], r["tsr"], r["ier"] & 2), (1, 0, 0xc, 2))   # resumed: TSR from NTSR, NMIE back
+                self.assertEqual(self.get(cpu, 0x018000e0), 0)
+                self.assertTrue(nrp <= state["pc"] < 0x10a0)
+                self.assertEqual(state["interrupt_count"], 0)
+                state = step(100)                                         # the next period: taken again
+                self.assertEqual((state["exception_count"], state["registers"]["a8"]), (2, 2))
+                observed.append((nrp, entered))
+        self.assertEqual(len(set(observed)), 1)
+
+    def test_external_exception_enables_and_the_edge(self):
+        # XEN clear: the flag waits in EFR, and the exception is taken as soon as XEN is set.
+        with self.exception_machine(self.RESUME, self.STRAIGHT, period=60, tsr=4) as cpu:
+            state = cpu.run(200)
+            self.assertEqual((state["exception_count"], state["registers"]["efr"]), (0, 2))
+            cpu.set_register("tsr", 0xc)
+            self.assertEqual(cpu.run(2)["exception_count"], 1)
+        # NMIE clear, as inside a handler: the same.
+        with self.exception_machine(self.RESUME, self.STRAIGHT, period=60, ier=1) as cpu:
+            state = cpu.run(200)
+            self.assertEqual((state["exception_count"], state["registers"]["efr"]), (0, 2))
+            cpu.set_register("ier", 3)
+            self.assertEqual(cpu.run(2)["exception_count"], 1)
+        # GEE clear: never.
+        with self.exception_machine(self.RESUME, self.STRAIGHT, period=60, tsr=8) as cpu:
+            self.assertEqual(cpu.run(300)["exception_count"], 0)
+        # Masked in EXPMASK0, the event only sets its flag; unmasking it with the flag set raises EXCEP at once.
+        with self.exception_machine(self.RESUME, self.STRAIGHT, period=60) as cpu:
+            self.put(cpu, 0x018000c0, 0xffffffff)
+            state = cpu.run(200)
+            self.assertEqual((state["exception_count"], state["registers"]["efr"]), (0, 0))
+            self.assertEqual((self.get(cpu, 0x01800000) >> self.EVT & 1, self.get(cpu, 0x018000e0)), (1, 0))
+            self.put(cpu, 0x018000c0, 0xffffffff & ~(1 << self.EVT))
+            self.assertEqual(cpu.run(2)["exception_count"], 1)
+        # A handler that clears EXF but leaves the event flag set: EXCEP stays high, the CPU sees no new edge and
+        # no later event is taken (SPRUFK5A 7.2.4, the note under step 4).
+        with self.exception_machine(["mvc .S2 b10,ecr", "b .S2 nrp", "nop 5"], self.STRAIGHT, period=60) as cpu:
+            state = cpu.run(350)
+            self.assertEqual((state["exception_count"], state["registers"]["efr"]), (1, 0))
+            self.put(cpu, 0x01800040, 1 << self.EVT)                      # the line falls; the next event is an edge again
+            self.assertEqual(cpu.run(125)["exception_count"], 2)
+        # A handler that clears the event but not EXF: taken again as soon as B NRP has set NMIE and XEN.
+        with self.exception_machine(["stw .D1T1 a11,*a10", "add .L1 1,a8,a8", "b .S2 nrp", "nop 5"], self.STRAIGHT, period=60) as cpu:
+            state = cpu.run(200)
+            self.assertGreater(state["exception_count"], 2)
+            self.assertEqual(state["registers"]["a8"], state["exception_count"] - (1 if state["pc"] < 0x202c else 0))
+        # A second unmasked event keeps the line high after the first is cleared: still one exception.
+        with self.exception_machine(self.RESUME, self.STRAIGHT, period=60) as cpu:
+            self.put(cpu, 0x018000c0, 0xffffffff & ~(1 << self.EVT) & ~(1 << 26))
+            cpu.run(100)
+            self.put(cpu, 0x01800020, 1 << 26)                            # EVTSET0: event 26, never cleared
+            self.assertEqual(cpu.run(4)["exception_count"], 1)
+            self.assertEqual(cpu.run(400)["exception_count"], 1)
+        # The exception while one is being processed (TSR.EXC set) would go to the reset vector: not modelled.
+        with self.exception_machine(["stw .D1T1 a11,*a10", "mvc .S2 b10,ecr", "mvc .S2 b11,ier", "mvc .S2 b12,tsr",
+                                     "nop 9", "nop 9", "nop 9", "nop 9"], self.STRAIGHT, period=20) as cpu:
+            cpu.set_register("b11", 3)
+            cpu.set_register("b12", 0x40c)
+            with self.assertRaisesRegex(CoreFault, "exception processing"):
+                cpu.run(400)
+
+    def test_external_exception_at_a_point_that_is_not_interruptible(self):
+        # The default program is a branch to itself, nearly always in its delay slots. An interrupt waits for the
+        # branch to land; the exception is taken where it finds the CPU, with NTSR.IB set, and the branch in flight is lost: NRP is the packet after the
+        # delay slots, where this program has no code. The handler stays in the handler, as one must with IB set.
+        stay = ["add .L1 1,a8,a8", "b .S1 00002024", "nop 5"]
+        observed = []
+        for eager, sliced in ((False, False), (True, False), (False, True)):
+            with self.subTest(eager=eager, sliced=sliced), self.exception_machine(stay, period=5000) as cpu:
+                cpu.board_eager_polling(eager)
+                if sliced:
+                    cpu.run(9900)
+                    for _ in range(130):
+                        state = cpu.run(1)
+                else:
+                    state = cpu.run(10030)
+                self.assertEqual((state["exception_count"], state["exception_blocked_count"]), (1, 1))
+                self.assertEqual(state["registers"]["ntsr"], 0x1800c)      # IB, HWE
+                self.assertEqual((state["registers"]["nrp"], state["registers"]["a8"]), (0x1008, 1))
+                self.assertTrue(0x2024 <= state["pc"] < 0x2030)
+                observed.append(state["cycles"])
+        self.assertEqual(len(set(observed)), 1)
+
     def test_maskable_interrupt_priority_latency_context_and_return_across_slices(self):
         states = []
         for sliced in (False, True):

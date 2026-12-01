@@ -1305,6 +1305,46 @@ Not as the manual says, or beyond it:
 Tests: `tests/test_board.py`, the four `test_watchdog_*` (states and the reset cycle in three polling modes, the
 kick sequence, write protection, wrong keys from the host and from guest code).
 
+## External exceptions (2026-11-30)
+
+A system event routed to the CPU's exception input EXCEP through the interrupt controller's exception combiner,
+from SPRUFE8B chapter 6 and SPRUFK5A 7.2.4. The stock firmware masks every event there; Enaga routes a timer
+event this way to catch a hang with interrupts off.
+
+- **The combiner.** EXCEP is high while any of events 4 to 127 has its flag set in `EVTFLAG0-3` and its bit clear
+  in `EXPMASK0-3` (what `MEXPFLAG0-3` read). A masked event only sets its flag; unmasking it with the flag set
+  raises the line at once. Writing `EVTCLR` or setting the mask bit lowers it.
+- **The edge.** The CPU sees only the line's 0 to 1 transition (SPRUFK5A 7.2.4, SPRUFE8B 6.3.1), which sets
+  `EFR.EXF`. A second unmasked event while the line is high raises nothing new. A handler that clears `EXF` but
+  leaves an unmasked flag set gets no further exception until the line has fallen. `EXF` stays set until `ECR`
+  clears it, and a handler that returns with it set is entered again at once.
+- **When it is taken.** In any cycle with `EFR.EXF`, `IER.NMIE`, `TSR.GEE` and `TSR.XEN` all set. `GIE` and the
+  rest of `IER` do not matter. While one of the enables is clear (in a handler, or in an interrupt handler before
+  it sets `XEN` again) the flag waits in `EFR`.
+- **Not only at interruptible points.** Nothing architectural holds an exception back (SPRUFE8B 6.1.1.2: "branch
+  delay slots will not prevent the recognition"; 6.2: "exceptions can be taken at noninterruptible points"). Taken
+  in a branch's delay slots, `NTSR.IB` is set and the branch is lost; taken while the loop buffer runs or drains,
+  `NTSR.SPLX` is set and the loop is discarded. Either means the handler must not return with `B NRP` (6.2.4).
+  `state()["exception_blocked_count"]` counts them.
+- **Entry** (Tables 6-2 and 6-3). `NRP` is the first packet not executed, `NTSR` is `TSR` plus `IB`, `SPLX` and
+  `HWE` (bit 16). In `TSR`, `GIE`, `SGIE`, `XEN`, `CXM`, `INT` and `SPLX` are cleared and `EXC` is set; `CSR.GIE`
+  and `IER.NMIE` are cleared. The handler at `ISTP + 0x20` starts 9 cycles later. `B NRP` restores `TSR` from
+  `NTSR` and sets `NMIE`.
+- **Counts.** `state()["exception_count"]` is the number taken; they are not in `interrupt_count`.
+
+Interrupt entry clears `TSR.XEN` (SPRUFE8B Table 5-3), and `XEN` is writable in supervisor mode (Table 2-23), so
+a handler that wants the exception live while it runs sets it again itself.
+
+Not modelled, and an error if reached: an exception recognised while `TSR.EXC` is still set (the chip goes to the
+reset vector, 6.3.4), and one during a loop buffer reload. Not as the manual: `EXF` is set in the cycle of the
+edge, not two cycles later, and the handler starts 9 cycles after the cycle the exception is taken (the manual's
+latency is 13 cycles from the edge); the NMI input is not modelled; `SWE` entry still leaves `XEN` and `INT` as
+they were, where Table 6-3 clears them. Whether the chip latches an edge in `EFR.EXF` while `XEN` or `NMIE` is
+clear is this model's reading of 6.3.2, which lists the flag and the enables as separate conditions.
+
+Tests: `tests/test_board.py`, the three `test_external_exception_*` (entry and return in three polling modes, the
+enables, the edge, a point that is not interruptible).
+
 ## Register capture (2026-11-24)
 
 For comparing a firmware's drivers with the stock's, write by write. The calls (`cpu.py`):
@@ -1413,6 +1453,7 @@ differently. Each needs the unit to settle.
 | Held load data of side B is 0 until the first side B load | side A's was 0 at the image's first two reads (M2 L9) | a low read into a side B register before any side B load; no firmware seen does it |
 | Held load data starts at 0 when an image starts | the boot loader's last loads would really be there | the first low read of an image, if before its own loads |
 | A watchdog reset switches the unit off; the watchdog counts only once active and with `ENAMODE12` set; `TGCR` and `TCR` are write-protected while it is active | SPRUH79C 29.1.6 is silent on the last three; the power hold is GP4[11], an input after a chip reset ([Hardware watchdog](#hardware-watchdog-2026-11-30)) | firmware that arms TIMER64P1's watchdog (Enaga) |
+| An EXCEP edge is latched in `EFR.EXF` while `XEN` or `NMIE` is clear, and taken when they are set | SPRUFE8B 6.3.2 lists the flag and the enables as separate conditions; not stated outright ([External exceptions](#external-exceptions-2026-11-30)) | firmware that routes an event to EXCEP (Enaga) |
 | A period written to a running timer applies at once | the unit kept its period through 4,096 writes (M3 N4); when it takes one up is not known | none of the stock images in the stock checks; the diagnostic image's N4 |
 | The delay from an interrupt's request to its handler follows the core's own rule | on the unit it varies with the loop position by up to five cycles in another pattern (M3 N3: a repeat of six where the core gives five); period and loop length agree | code that depends on the exact cycle of an interrupt |
 | `EVTFLAG0`-`3` hold only events the models raise | the unit showed `0000011B`, `21000010`, `00000000`, `94000001` under the diagnostic image, here `0`, `00000010`, `0`, `0`; which are left by the boot loader is not known | code that polls event flags |
