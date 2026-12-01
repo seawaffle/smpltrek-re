@@ -236,7 +236,7 @@ SYSCFG writes, pull configuration, timer counting/period events (dual 32-bit unc
 PSC completion takes a deterministic functional 16 cycles. Each timer's 1:2 half raises its own DSP event (4, 40, 25, 86 for timers 0-3). Timer rates assume a 372 MHz DSP, 24 MHz timer0/1 and
 186 MHz timer2/3 input. Maskable interrupts select the lowest enabled pending CPU interrupt, honor
 GIE/NMIE and branch delay slots, save IRP/ITSR, and enter the ISTP vector with nine cycles of overhead.
-An event unmasked in EXPMASK raises EXCEP on the combiner's rising edge; the CPU takes it whenever EFR.EXF,
+An event unmasked in EXPMASK raises EXCEP on the combiner's rising edge; the CPU takes it whenever EFR.EXF (bit 30),
 NMIE, GEE and XEN are set, at any point (NTSR.IB or SPLX then mark it as not resumable), through the NMI vector.
 ISR/ICR updates have one delay slot; incoming events take precedence over clears. `B IRP` restores
 TSR and the shared CSR bits. Pending instructions finish during entry. A multi-cycle NOP (`IDLE`

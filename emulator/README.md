@@ -1315,7 +1315,7 @@ event this way to catch a hang with interrupts off.
   in `EXPMASK0-3` (what `MEXPFLAG0-3` read). A masked event only sets its flag; unmasking it with the flag set
   raises the line at once. Writing `EVTCLR` or setting the mask bit lowers it.
 - **The edge.** The CPU sees only the line's 0 to 1 transition (SPRUFK5A 7.2.4, SPRUFE8B 6.3.1), which sets
-  `EFR.EXF`. A second unmasked event while the line is high raises nothing new. A handler that clears `EXF` but
+  `EFR.EXF` (bit 30; bit 1 is `IXF`, the internal-exception flag, which nothing here sets). A second unmasked event while the line is high raises nothing new. A handler that clears `EXF` but
   leaves an unmasked flag set gets no further exception until the line has fallen. `EXF` stays set until `ECR`
   clears it, and a handler that returns with it set is entered again at once.
 - **When it is taken.** In any cycle with `EFR.EXF`, `IER.NMIE`, `TSR.GEE` and `TSR.XEN` all set. `GIE` and the
