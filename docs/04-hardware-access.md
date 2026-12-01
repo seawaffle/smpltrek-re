@@ -235,7 +235,7 @@ DIR 0x10 + 0x28n, OUT_DATA +0x14, SET_DATA +0x18, CLR_DATA +0x1C, IN_DATA +0x20.
 | GP4[11] | power hold | output, driven 1; latched by the bootloader (**device**, HW-24) |
 | GP7[8] | SYNC IN: edge interrupt, edge = POLARITY IN (see "SYNC IN / SYNC OUT") | input, rising edge at set-up (SET_RIS_TRIG) |
 | GP7[9] | SYNC OUT: 15 ms pulses, 2 per quarter note, level = POLARITY OUT | output, driven 0 at set-up |
-| GP4[0], GP4[1] | SD card detect (low = card) and a second SD pin | input / output 0 (detect simulated: `sd_card_detect_raw` returns 1 with GP4[0] low; GP4[1] static, [01-platform-map.md](01-platform-map.md) "SD card") |
+| GP4[0], GP4[1] | SD card detect (low = card) and a second SD pin | input / output 0 (detect simulated: `sd_card_detect_raw` returns 1 with GP4[0] low; GP4[1] static, [01-platform-map.md](01-platform-map.md) "SD card"). A Lofi-12 XT main board names the two SD lines beside the bus `SD_DET` and `SD_/EN` (external report, HW-76), so GP4[1] is probably an active-low enable; not traced |
 
 **Audio pins: the state the board set-up puts them in** (simulated, `0xC169CD20` → `0xC16497B8`, identical in all
 three products; HW-13, HW-16; roles from the platform map, "Codec set-up", mostly inference):
@@ -1377,6 +1377,8 @@ block-protect bits (static). A `15` read-configuration command and a two-byte st
 parts; no `9F` (JEDEC ID) or `90` read is in the driver.
 
 **Device** (HW-54, session M1, 2026-11-16): both devices answer `9F` with `C2 20 18`: Macronix, 128 Mbit each.
+The ID does not give the part suffix; on an opened Lofi-12 XT both parts are marked `MX25L12833F M2I-10G` (external
+report, photograph, HW-76, [R2](../experiments/sessions/R2-lofi12xt-teardown.md)).
 Device 0 reads status `0C` and configuration `0F` (block protect BP = 0011 with TB = 1: the boot area is
 write-protected in the part, reading the bits by the Macronix register layout, inference), device 1 `00` and `07`
 (unprotected). Since the app never calls its status-register writer, a write into device 0's protected range would

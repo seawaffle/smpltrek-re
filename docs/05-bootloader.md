@@ -375,3 +375,24 @@ this unit's BOOT 1.0.17 beyond what the dump already shows, and nothing flashabl
 External device report (2026-11-30, Hako, `docs/17-elz1.md` section H): on an ELZ_1, holding OSCILLATOR at power-on
 gives the boot menu (USB MSC, SYSTEM UPDATE), and SYSTEM UPDATE flashed a third-party legacy-layout file and later
 Sonicware's own. Which BOOT version that unit carries is not stated.
+
+## A Lofi-12 XT's bootloader (external report, 2026-12-01)
+
+Report [R2](../experiments/sessions/R2-lofi12xt-teardown.md) is another person's read of an opened Lofi-12 XT's
+flash with an external programmer. The read is not published, so everything in this table's first column is the
+author's account:
+
+| | That Lofi-12 XT (reported) | SmplTrek BOOT 1.0.17 (A4 dump) |
+| --- | --- | --- |
+| section loads | 10 (0xC7074630..0xC70B0598) | 11 (0xC7074628..0xC70AEA60) |
+| entry | 0xC70A28A0 | 0xC70A1160 |
+| CRC-32 routine | 0xC70A0A60 | 0xC709F320 |
+| cmtd fill constant | 0xC27C6282 | 0xF2970822 |
+| AIS CRC opcodes | none | none |
+
+The unit's BOOT version is not given (the Lofi-12 XT of report R1 shows BOOT 1.0.2). The constant is checked here:
+a CRC-32 from 0 with the field filled with 0xC27C6282 reproduces the stored CRC of all three Lofi-12 XT update
+files, and so does the file-level seed 8061B03E (`12-update-container.md`). So that bootloader applies the rule
+described under "CRC rule, recovered" with the Lofi-12 XT's own constant. Same DDR area, same updater class names
+and screens, PAD instead of HOME at power-on. Its mmtd and bmtd constants, its checks and its flash writes are not
+described, and no claim about BOOT 1.0.17 in this document is extended to it.

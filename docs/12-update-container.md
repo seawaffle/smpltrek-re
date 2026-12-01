@@ -126,6 +126,12 @@ For a fixed field position the two forms are equivalent (`tools/test_integrity.p
 from code, not from fitting, so they confirm the file-level seeds independently: all 22 SmplTrek update images and
 the dump's installed BOOT and SYSTEM images match. The seeds are not CRCs of any obvious product or tag string.
 
+A second product's fill constant is known from outside (2026-12-01, external report
+[R2](../experiments/sessions/R2-lofi12xt-teardown.md)): the author reads `C27C6282` for `cmtd` in a Lofi-12 XT's
+bootloader. Checked here: filling the field with it gives the stored CRC of all three Lofi-12 XT files, exactly as
+the `lofi12` seed `8061B03E` does. So the Lofi-12 XT seed, until now cross-validated only between files, also agrees
+with a constant taken from that product's bootloader code (reported, not read here).
+
 How the seeds were found (2026-11-08): an earlier brute force over about 60 checksum families
 (`tools/checksum_search.c`) only tried CRC initial registers 0 and `FFFFFFFF` and found nothing. Solving the GF(2)
 linear system for an arbitrary initial value and final XOR instead gave, for SmplTrek `cmtd` and `mmtd` fitted to

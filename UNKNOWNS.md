@@ -21,7 +21,7 @@ Products: S = SmplTrek, L = Lofi-12 XT, C = CyDrums, all = all three.
 |---|---|---|
 | Update container and CRCs | Fully decoded and resealable; seeds for 14+ products (INT-1..INT-6) | single-release seeds (F) |
 | Bootloader 1.0.17 | Traced statically (`docs/05-bootloader.md`); BOOT MODE, recovery, cache hand-off observed (HW-24, HW-52, D0) | logo code, flags, version rules on device (S, D) |
-| SPI flash | Layout from the A4 dump; Macronix 128 Mbit x 2, device 0 boot area protected (HW-54) | protect-bit reading, Lofi and CyDrums layouts (S, D) |
+| SPI flash | Layout from the A4 dump; Macronix 128 Mbit x 2, device 0 boot area protected (HW-54); MX25L12833F on an opened Lofi-12 XT (external report, HW-76) | protect-bit reading, Lofi and CyDrums layouts (S, D) |
 | Clocks, DDR, PSC | PLL and divisors decoded (hardware-access "State the bootloader leaves"); no clock or voltage scaling after boot (HW-73) | DDR timing fields, PSC state at the jump, 744 MHz caveat (S, D); regulator adjustability (B) |
 | CPU behaviour | Misaligned (all widths, DDR and L2), low and EMIFA reads and stores, reciprocal tables, interrupts in NOP and IDLE measured (HW-57, HW-58, HW-60, HW-62 to HW-67) | the held load data's side (L6), the NOP phase pattern, uncached regions (D) |
 | Panel MCU link | Set-up, parser, pad stream rate, LED commands (HW-36, HW-39, HW-46, HW-55) | command meanings, A1 bytes 0-2, start-up needs (D) |
@@ -116,18 +116,28 @@ Mapped in `docs/06-audio-engine.md`, claims AUD-1..AUD-12 (2026-11-17).
 - Whether the bootloader shell is reachable over a UART. S
 - What the unit shows after a failed normal boot, and the bad-inner-CRC path after OK (INT-7): read statically only;
   a device test would destroy the installed system, so it is left untested.
-- Whether other units carry a bootloader other than 1.0.17 (every claim is from one unit). B (another unit)
+- Other units' bootloaders (every claim is from one unit). They do differ: a Lofi-12 XT shows BOOT 1.0.2 (R1), and an
+  opened Lofi-12 XT's flash holds a different build with its own CRC constant (reported, [R2](experiments/sessions/R2-lofi12xt-teardown.md);
+  `05-bootloader.md` "A Lofi-12 XT's bootloader"). What differs in their checks and writes is not known; no sample
+  is here. B (another unit)
 
 ### SPI flash
 - Reading device 0's status `0C` / configuration `0F` as BP = 0011, TB = 1 by the Macronix register layout, and the
-  exact part (MX25L12833F and 12835F share the ID). HW-54, INT-12. S (data sheet), B (marking)
+  exact part on this unit (MX25L12833F and 12835F share the ID; an opened Lofi-12 XT carries the 12833F, external
+  report, HW-76, so that data sheet is the one to read the bits against). HW-54, INT-12. S (data sheet), B (marking)
 - Whether device 1 is on chip select 1 (both answer the same ID). [M1-bench.md](experiments/sessions/M1-bench.md) "Image 0.3.1", item 2 (FLASH). S
 - Lofi-12 XT and CyDrums flash layouts (only the SmplTrek is dumped). `01-platform-map.md` "CyDrums start-up and the card (static, 2026-11-12)". B (another unit)
+  For the Lofi-12 XT an outside read exists but is not published ([R2](experiments/sessions/R2-lofi12xt-teardown.md)): device 1 starts with an `AILS`
+  header and has RIFF files from 0x8007E0, like the SmplTrek's PDPT and PISN; device 0 has data from 0x500000 that
+  the app's `pmtd`-less start-up does not explain, and the reported SYSTEM start (about 0x100000) does not fit the
+  0x40000 the app reads its header from. The header words at 0x3FFE4 and 0x40000 would settle both.
 - Whether CyDrums' device-1 readers (`flash_dev1_read_*`, id 8) are dead code. `01-platform-map.md` "Flash use by the app (cross-flash prerequisites)". S, Sim
 - Why A4 revision 1 read differently at device 1 offset 0x500000 (not repeated). `experiments/README.md` "Revision 1 result (2026-11-11)". D
 
 ### Clocks, memory and the RTOS
 - The DDR2 SDCR (0x00139822) and SDTIMR1/2 fields. `04-hardware-access.md` "State the bootloader leaves, and the clocks". S
+  The memory on an opened Lofi-12 XT is an EtronTech EM68C16CWQG-25H (external report, HW-76): its data sheet gives
+  the timings to decode the fields against.
 - Why PLLOUT 744 MHz exceeds SPRS590 Table 6-4's 600 MHz; whether the ROM table is SPRAB41's (SPRS590 cites SPRAAT2).
   `04-hardware-access.md` "State the bootloader leaves, and the clocks". S, D
 - Which PSC modules BOOT 1.0.17 leaves on at the jump. `04-hardware-access.md` "State the bootloader leaves, and the clocks". S, D
@@ -226,7 +236,9 @@ Mapped in `docs/06-audio-engine.md`, claims AUD-1..AUD-12 (2026-11-17).
 - Whether the stock runs cards at 23.25 MHz in practice; single-block access cost. D
 - CyDrums card writes on user actions, in card-reader mode and with `/CyDrums` present; where CyDrums loads settings
   before `settings_apply_all`; its mount function after `f_mount`. Sim, S
-- The role of GP4[1] (second SD pin, driven 0); GP4[0] = card detect, low = card. S, D
+- The role of GP4[1] (second SD pin, driven 0); GP4[0] = card detect, low = card. A Lofi-12 XT main board names the
+  two lines `SD_/EN` and `SD_DET` (external report, HW-76), so GP4[1] is probably an active-low enable: what it
+  switches, and that it is that pin, are not traced. S, D, B
 
 ### USB
 - The origin of the USB audio and MIDI class code (not usblib, not PDK `usbdaudio.c`). S
@@ -309,10 +321,14 @@ Mapped in `docs/06-audio-engine.md`, claims AUD-1..AUD-12 (2026-11-17).
   Liven code fits all three, the C6742 included, and the firmware cannot narrow it further; only a board photo can.
   On this unit, C6746 against C6748 could be checked without opening it by reading an LCD controller, SATA or USB 1.1
   register from a test image (present only on the C6748), with care: what a read of an absent block does is not
-  known (M1 measured only the reserved low range, HW-58) (D).
+  known (M1 measured only the reserved low range, HW-58) (D). An opened Lofi-12 XT carries a C6748 (photograph,
+  external report, HW-76); that says nothing certain about this SmplTrek, though the three products share one board
+  design.
 
 ### Only with the board or another unit (out of scope)
-CN202 as JTAG (HW-4); board and part markings (codec, OLED controller, flash suffix, DSP on this unit); the MCLK
+CN202 as JTAG (HW-4); board and part markings (codec, OLED controller, flash suffix, DSP on this unit); what
+`SPI0_/CS3` and `OE` on the CPU-module connector go to (named on a Lofi-12 XT main board, external report, HW-76; the
+stock firmware muxes only SPI0 SCS0 and SCS1); the MCLK
 oscillator; the panel MCU's own firmware and any level shifter on its link; the audio amplifier wiring; the SYNC jack
 circuit; other units' bootloaders and flash contents.
 
@@ -334,3 +350,6 @@ Questions this index listed that later work answered, with where the answer is:
   `01-platform-map.md` "Power management").
 - CyDrums seeds: confirmed by 2.0.97 beta (2026-11-18, INT-4).
 - CyDrums 2.0.97 beta's `SlotInfo.lst` and sampled WAV files (2026-11-18, XF-18).
+- Part markings, on another unit (2026-12-01, external report [R2](experiments/sessions/R2-lofi12xt-teardown.md), HW-76): an opened Lofi-12 XT carries a
+  TMS320C6748 (ZWT), two MX25L12833F, an EtronTech DDR2 and a 24.000 MHz crystal, by its owner's photographs. This
+  unit's own markings stay unseen.
