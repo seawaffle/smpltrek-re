@@ -32,6 +32,9 @@ application delegate class: 8bit warps `LizardDelegate` (+ `LizardTest`), XFM `B
   `F0 00 48 04 00 00 <product> 60 <cmd> <7-bit packed payload> F7`, commands 1 begin (kind, length), 2 data (≤210
   bytes), 3 end (CRC-32). The app ignores category 0x7F (the update), so updates are received by the bootloader
   only, which ships in no Liven file (E).
+- Memory is the same class in all six: no image claims DDR above 64 MiB (A.2), and flash is one SPI NOR device
+  addressed with 24 bits, so 16 MiB at most; Bass&Beats and Ambient use it to the end, XFM, Lofi-12 and Mega need more
+  than 8 MiB, and only 8bit warps (top `0x771000`) would fit a smaller part (C.6.1).
 - Toolchain: TI CGT RTS in its pre-8.3.11 form (8.3.2-8.3.10 identical), SYS/BIOS kernel code byte-identical to
   6.76.03.01 rebuilt with that compiler (A.3). The SmplTrek family uses 8.3.11-8.3.13.
 
@@ -75,6 +78,13 @@ ten (Bass&Beats, Lofi-12 2.1.65 and Mega list a third, unrecognised handler). Ze
 `0xC3FFFFF8` in 8bit warps (all three releases: `0xC1000000`-`0xC3FFFFF8`, 48 MiB) and `0xC4000000` in Bass&Beats
 (`0xC1E00000`-`0xC4000000`), so those images assume at least 64 MiB of DDR; XFM and Lofi-12 claim nothing above
 their image (about 17 and 32 MiB used), Ambient up to `0xC3000000`. L1D initialised data: 5.5 KiB (8bit) to 9.6 KiB.
+
+Highest DDR address each image or its copy table claims (re-run 2026-11-30): 8bit `0xC3FFFFF8`, Bass&Beats
+`0xC4000000`, Ambient `0xC3000000`, Mega `0xC20542C8`, Lofi-12 `0xC21D06E8` (2.0.55) and `0xC1FD4B18` (2.1.65), XFM
+`0xC10D2080`. So every product but XFM claims more than 32 MiB in at least one release, and none claims anything
+above 64 MiB: one 64 MiB part fits all six, and nothing suggests a larger one in any model. These are lower bounds
+(heaps and other uninitialised sections are invisible to this method), so XFM's 17 MiB does not show a smaller part.
+Lofi-12 and Mega link high because a sample pool sits below the image at `0xC0E00000` (C.6.1).
 
 ### A.3 Toolchain and SYS/BIOS
 
@@ -232,11 +242,52 @@ Traced in 8bit 3.0.76:
 - PRESET image: `0xC051F114` reads 44 bytes at flash `0x240000` (a pmtd header plus one partition entry), compares
   the tag `pmtd`, then looks up `PMEM` and `PPTN` (strings referenced at `0xC051F214`-`0xC051F288`).
 - Backup data: `BackupHandler::vfunc_0` (`0xC0529BE8`) reads flash `0x640000` into the kind-4 buffer before export.
-- Further flash-sized constants (`0x641000`, `0x651000`, `0x671000`) are built in code but not traced
-  (`flashrefs.py`). Other products use different offsets (XFM up to `0x661000`; Bass&Beats up to
-  `0xE7F000`, which would need at least a 16 MiB part; Ambient up to `0xD80000`); none traced.
+- The region layout of each product is in C.6.1; the constants an earlier pass listed as untraced (`0x641000`,
+  `0x651000`, `0x671000`, Bass&Beats `0xE7F000`) are region bases there. Ambient's `0xD80000` (also in Mega) is not
+  a region base and was not traced.
 - Settings and data are tagged: `PREF` in all six products, plus four-letter tags (8bit: `ACOE`, `APOF`, `BTYP`,
   `SCHM`, `CSRC`, `MCMD`, `MRCH`, `PTRN`, `LVSQ`, `SEQN`, `SPL8`, `L8PM`, `L8WD`, `WAV8`, ...); layout not decoded.
+
+### C.6.1 Flash layout per product (2026-11-30)
+
+Latest release of each product, read from the disassembly. Method: `HAL::FlashMemoryDriver::put_address` is
+hash-matched from SmplTrek 3.2.174 in all six (`func_match`, similarity 1.0); it stores a **24-bit** big-endian
+address and has three callers (the erase, program and read workers). `flashdrv.py` lists the driver's entry
+points and their callers: three request functions (8bit 3.0.76 `0xC0525B88` program, `0xC0525C60` erase,
+`0xC0525D48` read, named by position and argument shape as in SmplTrek), called from one storage area of the app
+(8bit `0xC051E9xx`-`0xC051F7xx`) that takes every address from small helper functions returning a base, a
+base + index × size, a size or a count. `flashgetters.py` lists the helpers that build a flash-sized constant and
+`flashcounts.py` the constant-returning helpers called next to each one's call sites; the pairing of a count with
+a region was read at the sites (8bit: loop bound `0xC0515378` against the index passed to `0xC05158F0`,
+`0xC051F684`-`0xC051F6C0`) or follows from the regions being contiguous. Contents are named only where a class or
+string settles it; "entries" otherwise.
+
+| Product | Regions (helper address) | Highest address used | Smallest standard part |
+|---|---|---|---|
+| 8bit warps 3.0.76 | `0x640000` 4 KiB (`0xC050B80C`); `0x641000` 64 × 1 KiB (`0xC0546048`); `0x651000` 128 KiB (`0xC04F37E0`, size `0xC04F3854`); `0x671000` **128 × 8 KiB** (`0xC05158F0`, count `0xC0515378`, size `0xC0515DE4`) | `0x771000` | 8 MiB |
+| XFM 3.0.46 | `0x640000` 4 KiB (`0xC100EF0C`); `0x641000` 32 × 4 KiB (`0xC100F998`); `0x661000` **128 × 16 KiB** (`0xC10187E8`, count `0xC10181E8`, size `0xC1018B2C`) | `0x861000` | 16 MiB |
+| Bass&Beats 1.1.27 | `0xA56000` (`0xC13BC570`, extent not read; `0x5AA000` and `0xA57000` also built, not traced); `0xE57000` 16 KiB entries (`0xC13BD2D8`) and `0xE77000` 4 KiB entries (`0xC13CB110`), 8 each if contiguous (two helpers return 8); `0xE7F000` **128 × 12 KiB** (`0xC13B8724`, count `0xC13B8120`, size `0xC13B8B0C`); `0xFFF000` 4 KiB (`0xC13AF78C`) | `0x1000000` | 16 MiB, used to its last sector |
+| Lofi-12 2.1.65 | `0x200000` 4 KiB (`0xC1F02C6C`); `0x201000` **64 × 24 KiB** (`0xC1F0B724`, count `0xC1F0B1B4`, size `0xC1F0BC8C`); `0x381000` + 8 × n (`0xC1ED80E8`), the sample area | about `0xF39000` (inference) | 16 MiB |
+| Mega 1.1.37 | `0x280000` 4 KiB (`0xC1FD660C`); `0x281000` 32 × 4 KiB (`0xC1FEEBD8`); `0x2A1000` **128 × 32 KiB** (`0xC1FE4A24`, count `0xC1FE4378`, size `0xC1FE4EB0`); `0x6A1000` + 8 × n (`0xC1FA97A8`), the sample area | about `0xF6B000` (inference) | 16 MiB |
+| Ambient Ø 1.5.45 | `0x280000` 4 KiB (`0xC1653E0C`); `0x281000` **128 × 16 KiB** (`0xC165C424`, count `0xC165BB18`, size `0xC165CC78`); `0x481000` (`0xC16A3350`); `0x682000` + n × 512000 bytes (`0xC1669244`-`0xC1669274`), with a helper returning `0x97E000` (`0xC1697B94`) = `0x1000000` - `0x682000` | `0x1000000` | 16 MiB |
+
+- The 128-entry regions (64 in Lofi-12) are consecutive with the region after them in every product, and their
+  entry sizes differ (8, 16, 12, 24, 32, 16 KiB): the per-pattern record of each product (inference from the count
+  and from `PTRN`; the record was not decoded).
+- **One device, 16 MiB at most.** A 24-bit address and the single chip select (C.2) limit every image to 16 MiB;
+  no counterpart of SmplTrek's `flash_select_address` / `select_device` (its second flash device) was matched by
+  `func_match`. Bass&Beats and Ambient use the part up to `0x1000000`.
+- **Lofi-12 and Mega sample areas (inference).** The flash helper is base + 8 × n, and the end is taken from the RAM
+  side: the sample pool starts at `0xC0E00000` in both, with a length of `0xBB8000` = 128 × 96000 bytes in Lofi-12
+  (`0xC1ED6980`) and `0x8CA000` = 96 × 96000 in Mega (`0xC1FA8160`). A flash transfer of that whole length was not
+  traced, so the two "highest address" values assume the flash area is as long as the pool.
+- **8bit warps** is the only product whose layout fits an 8 MiB part. All three releases build the same flash
+  constants (`consts.py`), so that holds from 1.1.62. Whether the unit carries a smaller part cannot be read from
+  the firmware.
+- Ambient's backup kinds select among these regions: the BackupHandler field that picks the kind (E) also picks the
+  flash base, +24 = 1 → `0x481000`, = 2 → `0x682000`, else `0x280000` (`0xC167BED0`-`0xC167BEF0`).
+- Limit: only addresses that reach the driver through these helpers were followed. A region reached by a computed
+  address, or one only the bootloader uses, would not appear.
 
 ### C.7 Power and battery
 
@@ -361,7 +412,9 @@ McASP dividers, PaRAM shapes, task priorities) are identical between releases of
 
 - How pots and battery voltage are converted (C.3): no ADC peripheral or SPI chip select found.
 - Role of the GPIO bank 8 interrupt pin (B.2) and of the second INTMUX writer.
-- Flash layout beyond the two traced reads; settings (`PREF`) record layout; meaning of the per-kind constants.
+- Flash: contents of each region in C.6.1 (only extents were read), the Bass&Beats regions below `0xE57000`, the
+  flash extent of the Lofi-12 and Mega sample areas, and the actual parts fitted (a board photo or a JEDEC ID read);
+  settings (`PREF`) record layout; meaning of the per-kind constants.
 - The absolute sample rate rests on an assumed 24.576 MHz clock.
 - The display driver and segment font were not located.
 - `CN.LP` / `LOOP` / `SCHM` feature meaning.

@@ -19,6 +19,10 @@ group, not produced by any script here:
   (`liven/sysexlam.py`), and `analysis/lib_match.py` JSON for `liven/rtsver.py`;
 - `elz1/xrel.py` reads `inits.txt`, the `__TI_auto_init` table constants printed by `elz1/findinit.py`;
 - `elzplay/rdiff.py` needs the `func_match` tables `work/match-3.2.174-<image>.json`;
+- `liven/flashdrv.py`, `flashgetters.py` and `flashcounts.py` (flash layout, docs/15-liven.md C.6.1) take image
+  base names and read `<image>.dis` (`tools/tic6x/bin/tic6x-elf-objdump -d` of the ELF); `flashdrv.py` also reads
+  `<image>.fm.json` (`analysis/func_match.py --symbols symbols/smpltrek-3.2.174.json` from SmplTrek 3.2.174), and
+  `flashcounts.py` takes the helper addresses to inspect after the image name;
 - `liven/pmdecode.py` reads TI StarterWare's `hw_syscfg0_C6748.h` (`$STARTERWARE`, default
   `~/ti/C6748_StarterWare_1_20_04_01`, as `analysis/mmio_trace.py`).
 
