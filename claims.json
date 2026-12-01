@@ -1625,6 +1625,19 @@
       "notes": "2026-11-25. Arithmetic on documented limits; the full-speed shared-bus figure (about 13 channels at 16 bits, in and out combined) is an estimate. High-speed isochronous on this board and the CPU or DMA cost are device questions (UNKNOWNS.md \"USB\"). docs/04-hardware-access.md \"USB audio channel capacity\"."
     },
     {
+      "id": "HW-75",
+      "area": "hardware",
+      "claim": "No SmplTrek-family stock image (13 releases of SmplTrek, Lofi-12 XT and CyDrums) and not BOOT 1.0.17 uses these on-chip blocks: the PRU subsystem, MPU1 and MPU2, the megamodule memory-protection registers, the power-down controller, IDMA, the McASP0 audio FIFO, EDMA3_1 (CC1, TC2) and EDMA3_0 TC1, Timer64P2 and P3, eCAP0-2, eHRPWM0/1, the RTC, McBSP0/1, MMCSD1, EMAC/MDIO, HPI, uPP, VPIF, EMIFA, and on a C6748 the LCD controller, SATA and USB1. I2C1 and UART2 appear only in generic driver tables and are never set up.",
+      "status": "inferred-static",
+      "confidence": "medium-high",
+      "evidence": [
+        "analysis/hw_inventory.py --unused on all 13 images; the same constant scan of the bootloader's disassembly (2026-11-30)",
+        "emulated start-up of SmplTrek 3.2.174, Lofi-12 XT 1.5.205 and CyDrums 1.1.84 with a register capture over every listed range: no access, no fault; their power modules left in SwRstDisable",
+        "existence of each block: SPRS590G Table 3-4, SPRUH79C chapters and Tables 8-1/8-2, SPRUFK5A chapters 5, 8, 9 (cited per block in docs/19-unused-chip-features.md)"
+      ],
+      "notes": "The constant scan alone is not enough: it misses the McASP0 data port, which the emulated start-up shows in use. The emulated runs cover start-up and an idle sequencer only. Whether any unused block works on a unit is not known. The 128 KB shared RAM and supervisor/user mode are not settled."
+    },
+    {
       "id": "HW-76",
       "area": "hardware",
       "claim": "One opened Lofi-12 XT (external report R2, another person's unit) carries on its CPU module a DSP marked TMS320C6748EZWT, a 24.000 MHz crystal, an EtronTech EM68C16CWQG-25H DDR2 and two SPI flashes marked MXIC MX25L12833F M2I-10G at IC300 and IC301. Its main board (405-VTOR-3849B, 28-AUG-2023) names the lines of a 32-pin connector to the CPU module: SYNC_IN/OUT, MIDI_RX/TX, OLED_DC, SPI0_MOSI, SPI0_SCK, SPI0_/CS3, UART_TX1/RX1, SPI1_/CS0, SPI1_MOSI, SPI1_SCK, VUSB, OE, USB_DM/DP, SD_/EN, SD_DET, SD_DATA0-3, SD_CLK, SD_CMD, TP1, TP2.",
