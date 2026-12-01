@@ -351,6 +351,7 @@ public:
     uint32_t pc = 0, idle = 0, status = C6_BUDGET, fault_address = 0, return_address = 0;
     uint32_t decode_address = 0;
     uint64_t interrupt_blocked_until = 0, interrupt_due = 0, interrupt_count = 0;
+    uint64_t exception_count = 0, exception_blocked_count = 0; // external exceptions taken; with NTSR.IB or SPLX
     // CSR.SAT is set one cycle after a saturating instruction's result is written (SPRUFE8B: SADD, SSUB,
     // SSHL, SAT, SMPY...). The cycle from which an instruction sees it; 0 when none is owed.
     // IDLE has been issued: the multicycle NOP it starts lasts until an interrupt is entered or a branch
@@ -700,6 +701,7 @@ public:
         regs[64] = 0x100; regs[65] = 1; // Little-endian CPU reset state (SPRUFE8B 5.3.4.1).
         regs[87] = 0x0700001d;
         irq_writes.clear(); interrupt_blocked_until = interrupt_due = interrupt_count = loop_interrupt_count = 0;
+        exception_count = exception_blocked_count = 0;
         sat_due = 0; sat_units = 0; idling = false;
         loop = Loop{}; loop_active = false; draining.clear(); reload_pending = reload_landed = false;
         loop_resume = false;
@@ -1150,7 +1152,7 @@ public:
         if (cycles + block.ticks + 1 > end || cycles + block.ticks >= board.next_event() ||
             (held_cycle && cycles + block.ticks >= held_cycle) || !branches.empty() || !pending.empty() ||
             !late.empty() || !irq_writes.empty() || loop_active || !draining.empty() || recur.recording ||
-            board.pending_interrupts || sat_due ||
+            board.pending_interrupts || sat_due || exception_ready() ||
             ((regs[65] & regs[66] & 0xfff0) && (regs[64] & 1) && (regs[65] & 2))) { block_refusals++; return false; }
         if (block.breakpoint_epoch != breakpoint_epoch) {
             block.breakpoint_epoch = breakpoint_epoch;
@@ -1526,6 +1528,7 @@ public:
         if (loop.nested || cycles < loop.start + block.steady || loop.term >= 0 || (!while_loop && !loop.ilc) || loop.stopping || idle || loop.loading_only ||
             (cycles - loop.start) % loop.ii || !branches.empty() || !pending.empty() || !late.empty() ||
             !irq_writes.empty() || !draining.empty() || recur.recording || board.pending_interrupts ||
+            exception_ready() ||
             ((regs[65] & regs[66] & 0xfff0) && (regs[64] & 1) && (regs[65] & 2))) return 0;
         uint64_t limit = std::min(end, board.next_event());
         if (held_cycle) limit = std::min(limit, held_cycle);
@@ -2429,7 +2432,8 @@ public:
         }
         if (cycles >= board.next_event()) board.advance(cycles);
         if (held_cycle && cycles >= held_cycle) release_held();
-        regs[66] |= board.pending_interrupts; board.pending_interrupts = 0;
+        if (board.pending_interrupts & Board::EXCEP_PENDING) regs[83] |= 2; // EFR.EXF: stays until ECR clears it
+        regs[66] |= board.pending_interrupts & ~Board::EXCEP_PENDING; board.pending_interrupts = 0;
         if (sat_due && cycles >= sat_due) [[unlikely]] { regs[64] |= 0x200; regs[88] |= sat_units; sat_due = 0; sat_units = 0; }
         if (pending_count) {
             auto &slot = due[cycles % Due::SLOTS];
@@ -2462,7 +2466,7 @@ public:
         if (!branches.empty() && branches.front().due <= cycles) {
             landed = recur.active;
             if (branches.front().restore) {
-                regs[72] = regs[branches.front().restore == 1 ? 81 : 82];
+                regs[72] = regs[branches.front().restore == 1 ? 81 : 82] & 0x7fffu; // IB and NTSR.HWE are not TSR's to keep
                 regs[64] = (regs[64] & ~1u) | (regs[72] & 1);
                 if (branches.front().restore == 2) regs[65] |= 2;
                 // SPLX is modelled only as this marker of a return to an interrupted loop.
@@ -2524,7 +2528,7 @@ public:
         if (held_cycle) return;
         bool settled = !pending_count && late.empty() && branches.empty() && irq_writes.empty() &&
             !interrupt_due && !loop_active && draining.empty() && !idle && status == C6_BUDGET &&
-            !board.pending_interrupts && !sat_due;
+            !board.pending_interrupts && !sat_due && !exception_ready();
         uint64_t blocked = interrupt_blocked_until > cycles ? interrupt_blocked_until - cycles : 0;
         bool again = false; // Measure the next period from this same landing.
         if (r.recording || r.proven) {
@@ -2597,6 +2601,7 @@ public:
             if (cycles < interrupt_due) return true;
             pc = interrupt_target; idle = 0; idling = false; interrupt_due = 0;
         }
+        if (exception_ready()) return enter_exception();
         if (!interruptible()) return false;
         if (loop_active) {
             // The loop pipes down first: advance_loop drains it and then enters the interrupt.
@@ -2627,6 +2632,34 @@ public:
         if (loop.kind == C6_SPLOOPW) return loop.history >> 3 & 1; // This cycle is not in the history yet.
         return loop.ilc >= loop.boundary / loop.ii;
     }
+    // The external exception EXCEP (SPRUFE8B 6.1.1.3, 6.3.2): pending in EFR.EXF and enabled by IER.NMIE, TSR.GEE
+    // and TSR.XEN. Neither GIE nor the rest of IER matters, and nothing architectural holds it back.
+    bool exception_ready() const { return (regs[83] & 2) && (regs[65] & 2) && (regs[72] & 0xc) == 0xc; }
+    // Entry (SPRUFE8B 6.3.3, Tables 6-2 and 6-3): NRP = the first packet not executed, NTSR = TSR with IB if this
+    // was not an interruptible point, SPLX if it ended an SPLOOP, and HWE; TSR: GIE, SGIE, XEN, CXM, INT and SPLX
+    // cleared, EXC set; CSR.GIE and IER.NMIE cleared; the NMI/exception vector after 9 cycles of overhead. EXF
+    // stays set until ECR clears it. Packets not yet executed are annulled: a branch in its delay slots is lost
+    // and a loop buffer is discarded, which is why IB and SPLX mean "do not return" (6.2.4).
+    bool enter_exception() {
+        if (regs[72] & 0x400) throw std::runtime_error("an external exception during exception processing (TSR.EXC set: the reset vector, SPRUFE8B 6.3.4) is not implemented");
+        if (reload_pending) throw std::runtime_error("an external exception during a loop buffer reload is not implemented");
+        bool blocked = !branches.empty() || cycles < interrupt_blocked_until || loop.reload;
+        for (const auto &buffer : draining) blocked |= cycles - buffer.start < buffer.end;
+        bool in_loop = loop_active || !draining.empty() || (loop_resume && loop_resume_pc == pc);
+        regs[70] = pc;
+        regs[82] = (regs[72] & 0x7fffu) | (blocked ? 0x8000u : 0) | (in_loop ? 0x4000u : 0) | 0x10000u;
+        regs[72] = (regs[72] & ~0x42cbu) | 0x400;
+        regs[64] &= ~1u;
+        regs[65] &= ~2u;
+        branches.clear();
+        loop_active = false; loop.reload = false; loop.interrupted = false; draining.clear(); loop_resume = false;
+        interrupt_blocked_until = 0;
+        interrupt_target = (regs[71] & ~1023u) + 32;
+        interrupt_due = cycles + 9;
+        exception_count++; exception_blocked_count += blocked || in_loop;
+        recur.stop();
+        return true;
+    }
     bool enter_interrupt() {
         if (!interruptible()) return false;
         unsigned number = std::countr_zero(regs[65] & regs[66] & 0xfff0);
@@ -2643,7 +2676,7 @@ public:
         // No instructions issue in this interval. Stop at every CPU/device event
         // so tick retains its exact ordering and any resulting DMA/IRQ side effects.
         // Late floating-point source reads and interrupt entry use ordinary ticks.
-        if (!late.empty() || interrupt_due || board.pending_interrupts) return false;
+        if (!late.empty() || interrupt_due || board.pending_interrupts || exception_ready()) return false;
         uint64_t stop = std::min(cycles + std::min(uint64_t(idle), end - cycles), board.next_event());
         if (held_cycle) stop = std::min(stop, held_cycle);
         if (pending_count) stop = std::min(stop, next_result());
@@ -3433,6 +3466,9 @@ int c6_fast_forward_stats(void *handle, uint64_t *fields) {
     });
 }
 uint64_t c6_interrupt_count(void *handle) { return static_cast<Machine *>(handle)->interrupt_count; }
+uint64_t c6_exception_count(void *handle, uint32_t blocked) {
+    auto m = static_cast<Machine *>(handle); return blocked ? m->exception_blocked_count : m->exception_count;
+}
 uint64_t c6_loop_interrupt_count(void *handle) { return static_cast<Machine *>(handle)->loop_interrupt_count; }
 int c6_guest_profile(void *handle, uint32_t period) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] {
