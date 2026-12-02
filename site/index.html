@@ -2,8 +2,279 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="refresh" content="0; url=palette-swap/">
-<title>smpltrek-re</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Palette swap: run one Sonicware firmware on another unit</title>
+<meta name="description" content="Convert an official SmplTrek, Lofi-12 XT or CyDrums system update so another of the three will accept it. Runs entirely in your browser.">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f4ef; --panel: #ffffff; --ink: #1d1c1a; --muted: #625f58; --line: #d9d5cb;
+    --accent: #b4421f; --accent-ink: #ffffff; --warn-bg: #fff4d6; --warn-line: #d9a514; --warn-ink: #4a3800;
+    --bad-bg: #fde8e4; --bad-line: #c4432b; --ok: #2c6e49;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17161a; --panel: #211f25; --ink: #ece9e2; --muted: #a39f97; --line: #3a3741;
+      --accent: #f0794f; --accent-ink: #1b1210; --warn-bg: #33290c; --warn-line: #b88a12; --warn-ink: #f3dfa2;
+      --bad-bg: #3a1c17; --bad-line: #e0674f; --ok: #7fcf9f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 46rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  h1 { font-size: 2rem; line-height: 1.15; margin: 0 0 .5rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.1rem; margin: 2.25rem 0 .75rem; }
+  h2 .n { display: inline-block; width: 1.6em; height: 1.6em; line-height: 1.6em; text-align: center; margin-right: .5em;
+          border-radius: 50%; background: var(--ink); color: var(--bg); font-size: .85em; }
+  p { margin: 0 0 .8rem; }
+  .lede { color: var(--muted); font-size: 1.05rem; }
+  a { color: var(--accent); }
+  code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .9em; }
+  .notice { background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-ink);
+            border-radius: 10px; padding: 1rem 1.15rem; margin: 1.5rem 0 0; }
+  .notice h2 { margin: 0 0 .5rem; font-size: 1rem; }
+  .notice ul { margin: 0; padding-left: 1.2rem; }
+  .notice li { margin: .3rem 0; }
+  .units { display: grid; grid-template-columns: repeat(3, 1fr); gap: .6rem; border: 0; padding: 0; margin: 0; }
+  @media (max-width: 34rem) { .units { grid-template-columns: 1fr; } }
+  .units label { display: block; background: var(--panel); border: 2px solid var(--line); border-radius: 10px;
+                 padding: .8rem .9rem; cursor: pointer; font-weight: 600; }
+  .units input { position: absolute; opacity: 0; }
+  .units label:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .units label:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .units small { display: block; font-weight: 400; color: var(--muted); }
+  #drop { background: var(--panel); border: 2px dashed var(--line); border-radius: 12px; padding: 2rem 1rem;
+          text-align: center; }
+  #drop.over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+  #drop p { margin: 0 0 .6rem; }
+  #drop .hint { color: var(--muted); font-size: .9rem; margin: .6rem 0 0; }
+  button, .button { font: inherit; font-weight: 600; border-radius: 8px; padding: .6rem 1.1rem; cursor: pointer;
+                    border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 1.1rem 1.2rem; margin-top: 1rem; }
+  .card.bad { background: var(--bad-bg); border-color: var(--bad-line); }
+  .card h3 { margin: 0 0 .5rem; font-size: 1rem; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; margin: 0; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .ok { color: var(--ok); font-weight: 600; }
+  .ack { display: flex; gap: .6rem; align-items: flex-start; margin: 1rem 0; }
+  .ack input { width: 1.15rem; height: 1.15rem; margin-top: .2rem; flex: none; }
+  ol.steps { padding-left: 1.3rem; margin: .5rem 0 0; }
+  ol.steps li { margin: .35rem 0; }
+  footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .9rem; }
+  [hidden] { display: none !important; }
+</style>
 </head>
-<body><p><a href="palette-swap/">Palette swap</a></p></body>
+<body>
+<main>
+  <h1>Palette swap</h1>
+  <p class="lede">SmplTrek, Lofi-12 XT and CyDrums share one circuit board. This page takes an official system update
+    for one of them and rewrites a few bytes of its header so that another of the three will accept it. The firmware
+    itself is not changed.</p>
+
+  <section class="notice" aria-labelledby="notice-title">
+    <h2 id="notice-title">Before you use this</h2>
+    <ul>
+      <li><strong>This is not affiliated with Sonicware.</strong> It is an independent hobby project. Sonicware did
+        not make it, does not endorse it and cannot help you with it.</li>
+      <li><strong>It is unsupported and may cause issues.</strong> You are installing firmware on a device it was not
+        written for. Nobody can promise it is safe for your unit, it may void your warranty, and you do it at your
+        own risk.</li>
+      <li><strong>Your settings may change and may need to be reset.</strong> The other product's app saves its own
+        settings on your unit. After you go back to the official firmware, check your settings and set them again
+        if needed.</li>
+      <li><strong>Keep the way back ready.</strong> Before installing anything, put the official update for the
+        unit you own on a second SD card.</li>
+    </ul>
+  </section>
+
+  <h2><span class="n">1</span>Which unit do you own?</h2>
+  <fieldset class="units" id="units">
+    <legend hidden>The unit the firmware will be installed on</legend>
+  </fieldset>
+
+  <h2><span class="n">2</span>Add the official firmware you want to try</h2>
+  <div id="drop">
+    <p><strong>Drop the firmware file here</strong></p>
+    <button type="button" id="choose">Choose a file</button>
+    <input type="file" id="file" accept=".zip,.bin" hidden>
+    <p class="hint">The <code>.zip</code> as downloaded from Sonicware, or the <code>.bin</code> from inside it.
+      The file stays on your computer: it is checked and converted in this browser tab and is not uploaded.</p>
+  </div>
+
+  <div id="status" aria-live="polite"></div>
+
+  <footer>
+    <p>Unofficial. SmplTrek, Lofi-12 XT and CyDrums are products of Sonicware Inc.; this page is not affiliated with
+      or endorsed by Sonicware. No firmware is hosted here.</p>
+    <p>From the <a href="https://github.com/seawaffle/smpltrek-re">smpltrek-re</a> project. Full instructions, what has
+      and has not been tried, and what to do if something goes wrong:
+      <a href="https://github.com/seawaffle/smpltrek-re/blob/main/docs/13-palette-swap-howto.md">how to use the palette swap</a>.</p>
+  </footer>
+</main>
+
+<script src="palette-swap.js"></script>
+<script>
+(function () {
+  'use strict';
+  const swap = window.PaletteSwap;
+  const units = document.getElementById('units');
+  const drop = document.getElementById('drop');
+  const fileInput = document.getElementById('file');
+  const status = document.getElementById('status');
+  let loaded = null;      // { fileName, memberName, bytes, info, source }
+  let downloadUrl = null;
+
+  function el(tag, attributes, ...children) {
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(attributes || {})) {
+      if (name === 'class') node.className = value; else node.setAttribute(name, value);
+    }
+    for (const child of children) node.append(child);
+    return node;
+  }
+
+  for (const [key, device] of Object.entries(swap.DEVICES)) {
+    const input = el('input', { type: 'radio', name: 'unit', value: key });
+    input.addEventListener('change', render);
+    units.append(el('label', {}, input, device.short, el('small', {}, `BOOT MODE: ${device.bootKey} + power`)));
+  }
+
+  function target() {
+    const checked = units.querySelector('input:checked');
+    return checked ? checked.value : null;
+  }
+
+  function hex(value) { return '0x' + value.toString(16).toUpperCase().padStart(8, '0'); }
+
+  function row(list, term, ...value) { list.append(el('dt', {}, term), el('dd', {}, ...value)); }
+
+  async function sha256(bytes) {
+    if (!(window.crypto && crypto.subtle)) return null;
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function message(kind, title, text) {
+    status.replaceChildren(el('div', { class: 'card' + (kind === 'bad' ? ' bad' : '') }, el('h3', {}, title), el('p', {}, text)));
+  }
+
+  async function take(file) {
+    loaded = null;
+    if (!file) return;
+    message('', 'Checking…', file.name);
+    try {
+      const raw = new Uint8Array(await file.arrayBuffer());
+      const { name, bytes } = await swap.readFirmware(file.name, raw);
+      const { info, source } = swap.inspect(bytes);
+      loaded = { fileName: file.name, memberName: name, bytes, info, source };
+    } catch (error) {
+      if (!(error instanceof swap.Refused)) { console.error(error); }
+      message('bad', 'This file cannot be converted',
+              error instanceof swap.Refused ? error.message : 'Something went wrong while reading the file: ' + error.message);
+      return;
+    }
+    await render();
+  }
+
+  async function render() {
+    if (downloadUrl) { URL.revokeObjectURL(downloadUrl); downloadUrl = null; }
+    if (!loaded) return;
+    const { bytes, info, source } = loaded;
+    const from = swap.DEVICES[source];
+    const found = el('div', { class: 'card' }, el('h3', {}, 'Firmware found'));
+    const facts = el('dl');
+    row(facts, 'Firmware', `${from.label}, system version ${info.version.join('.')}`);
+    row(facts, 'File', loaded.memberName === loaded.fileName ? loaded.fileName : `${loaded.memberName} (inside ${loaded.fileName})`);
+    row(facts, 'Size', `${bytes.length.toLocaleString('en')} bytes`);
+    row(facts, 'Checks', el('span', { class: 'ok' }, 'Official and unmodified'), ` (family word ${from.family}, both checksums verify)`);
+    found.append(facts);
+    const parts = [found];
+
+    const key = target();
+    if (!key) {
+      parts.push(el('div', { class: 'card' }, el('h3', {}, 'Choose your unit'), el('p', {}, 'Pick the unit you own in step 1 to continue.')));
+    } else if (key === source) {
+      parts.push(el('div', { class: 'card' }, el('h3', {}, 'Nothing to convert'),
+        el('p', {}, `This is already ${from.short} firmware. Install the official file as it is; it needs no conversion for a ${from.short}.`)));
+    } else {
+      let converted;
+      try {
+        converted = swap.convert(bytes, info, key);
+      } catch (error) {
+        message('bad', 'This file cannot be converted', error.message);
+        return;
+      }
+      const to = swap.DEVICES[key];
+      const out = converted.bytes;
+      const card = el('div', { class: 'card' }, el('h3', {}, `${from.short} firmware for your ${to.short}`));
+      const changes = el('dl');
+      row(changes, 'Family word', el('span', { class: 'mono' }, `${from.family} → ${to.family}`), ' (offset 0x10)');
+      row(changes, 'Outer checksum', el('span', { class: 'mono' }, `${hex(swap.word(bytes, 8))} → ${hex(swap.word(out, 8))}`), ' (offset 0x08)');
+      const inner = info.mmtdOffset + 8;
+      row(changes, 'Inner checksum', el('span', { class: 'mono' }, `${hex(swap.word(bytes, inner))} → ${hex(swap.word(out, inner))}`),
+          ` (offset 0x${inner.toString(16).toUpperCase()})`);
+      row(changes, 'Everything else', `${converted.changed.length} bytes differ in all; the other ${(out.length - converted.changed.length).toLocaleString('en')} are identical to the official file`);
+      const digest = await sha256(out);
+      if (digest) row(changes, 'SHA-256', el('span', { class: 'mono' }, digest));
+      card.append(changes);
+      card.append(el('p', { style: 'margin-top:.9rem' }, el('strong', {}, 'What has been tried: '), to.proof));
+
+      const box = el('input', { type: 'checkbox', id: 'ack' });
+      const button = el('button', { type: 'button', class: 'primary', disabled: '' }, `Download ${to.sdName}`);
+      box.addEventListener('change', () => { button.disabled = !box.checked; });
+      card.append(el('label', { class: 'ack', for: 'ack' }, box,
+        el('span', {}, 'I understand that this is unofficial and unsupported, that it may cause issues with my unit, ' +
+          'that my settings may change and need to be reset, and that I install it at my own risk.')));
+      downloadUrl = URL.createObjectURL(new Blob([out], { type: 'application/octet-stream' }));
+      button.addEventListener('click', () => {
+        const link = el('a', { href: downloadUrl, download: to.sdName });
+        document.body.append(link); link.click(); link.remove();
+      });
+      card.append(button);
+      parts.push(card);
+
+      const steps = el('ol', { class: 'steps' },
+        el('li', {}, `First put the official ${to.short} update on a second SD card, on its own. It has the same name (`,
+           el('code', {}, to.sdName), ') as the converted file, so label both cards.'),
+        el('li', {}, 'Copy the downloaded ', el('code', {}, to.sdName), ' to the top level of a FAT32 SD card, on its own, without renaming it. ' +
+           'If your browser added "(1)" to the name, remove it.'));
+      if (source === 'cydrums') {
+        steps.append(el('li', {}, 'CyDrums keeps its sounds on the card: also copy the ', el('code', {}, 'CyDrums'),
+          ' folder from Sonicware\'s CyDrums folder download to the top level of the same card.'));
+      }
+      steps.append(
+        el('li', {}, 'Use the power adapter and take the batteries out. Unplug USB and turn the volume down.'),
+        el('li', {}, 'Hold ', el('strong', {}, to.bootKey), ' and press and hold the power button to start in BOOT MODE. Select ',
+           el('strong', {}, 'SYSTEM UPDATE'), '.'),
+        el('li', {}, `Check the line the unit shows: it should end with V${info.version.join('.')} and list only SYSTEM. ` +
+           'If it does not, cancel with CLR. Nothing is written before you confirm.'),
+        el('li', {}, `To go back: enter BOOT MODE the same way (still ${to.bootKey} + power) with the official ${to.short} card and install it. ` +
+           'Then check your settings.'));
+      parts.push(el('div', { class: 'card' }, el('h3', {}, 'Installing it'), steps));
+    }
+    status.replaceChildren(...parts);
+  }
+
+  document.getElementById('choose').addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => { take(fileInput.files[0]); fileInput.value = ''; });
+  for (const type of ['dragenter', 'dragover']) {
+    drop.addEventListener(type, event => { event.preventDefault(); drop.classList.add('over'); });
+  }
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', event => {
+    event.preventDefault();
+    drop.classList.remove('over');
+    if (event.dataTransfer.files.length > 1) { message('bad', 'One file at a time', 'Drop a single firmware file.'); return; }
+    take(event.dataTransfer.files[0]);
+  });
+  // A file dropped beside the box must not make the browser navigate to it.
+  for (const type of ['dragover', 'drop']) window.addEventListener(type, event => event.preventDefault());
+})();
+</script>
+</body>
 </html>

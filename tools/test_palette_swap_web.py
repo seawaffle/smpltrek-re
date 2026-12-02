@@ -1,4 +1,4 @@
-"""Tests for the web port of the palette swap (site/palette-swap/palette-swap.js), run under Node and compared
+"""Tests for the web port of the palette swap (site/palette-swap.js), run under Node and compared
 byte for byte with tools/palette_swap.py. Skipped with a notice when node or the firmware corpus is absent.
 Run: python3 -B -m unittest discover -s tools -p "test_palette*.py" -v"""
 import hashlib
@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import palette_swap as ps
 import sonicware_integrity as integrity
 
-MODULE = ROOT / "site/palette-swap/palette-swap.js"
+MODULE = ROOT / "site/palette-swap.js"
 NODE = shutil.which("node")
 
 # argv: module, input file, target, output file. Prints one JSON line; writes the converted file on success.

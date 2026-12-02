@@ -6,8 +6,8 @@ needed, but you will type two commands and you will be installing unofficial fir
 
 ## The web page
 
-The same conversion is available as a web page, with nothing to install: `site/palette-swap/` in this repository,
-published at <https://seawaffle.github.io/smpltrek-re/palette-swap/> once GitHub Pages is switched on for it. Choose
+The same conversion is available as a web page, with nothing to install: `site/` in this repository,
+published at <https://seawaffle.github.io/smpltrek-re/>. Choose
 the unit you own, drop the official `.zip` (or the `.bin` from inside it), and it downloads the converted file. The
 file is checked and converted in the browser and is not uploaded. It applies the same checks and writes the same
 bytes as `tools/palette_swap.py` (`tools/test_palette_swap_web.py` compares the two on every official system-only

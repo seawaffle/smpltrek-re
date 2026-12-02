@@ -28,7 +28,7 @@ external report, GitHub issue 1,
 reproduced here, recovery to official firmware is not yet reported). CyDrums 2.0.97 beta
 and the direction onto a CyDrums are checked offline but have not run on a unit.
 Step-by-step instructions for the tool: [docs/13-palette-swap-howto.md](docs/13-palette-swap-howto.md). The same conversion as a web page
-(runs in the browser, nothing uploaded): [site/palette-swap/](site/palette-swap/index.html).
+(runs in the browser, nothing uploaded): <https://seawaffle.github.io/smpltrek-re/> ([site/](site/index.html)).
 
 Your own wavetables on a CyDrums (`tools/cydrums_wavetables.py`): [docs/18-cydrums-wavetables-howto.md](docs/18-cydrums-wavetables-howto.md).
 
