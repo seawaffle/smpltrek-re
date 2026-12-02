@@ -113,7 +113,24 @@ class Conversion(unittest.TestCase):
         data = w1_bytes()
         info = ps.parse_system_update(data)
         self.assertEqual(ps.identify(data, info), "smpltrek")  # sealed with smpltrek seeds
-        self.assertEqual(ps.sniff_payload(info), "lofi12")     # but payload is Lofi code
+        self.assertEqual(ps.sniff_payload(data, info), "lofi12")   # but payload is Lofi code
+
+    def test_payload_guess_agrees_with_the_seal_on_every_official_release(self):
+        """Lofi-12 XT 1.1.156 and 1.2.179 load where CyDrums does; they must not read as converted files."""
+        seen = 0
+        for folder, key in (("smpltrek", "smpltrek"), ("lofi12", "lofi12"), ("cydrums", "cydrums")):
+            for path in sorted((ROOT / "firmware" / folder).glob("*.zip")):
+                found = list(integrity.inputs([path], skip_non_updates=True))
+                for _, data in found:
+                    try:
+                        info = ps.parse_system_update(data)
+                    except ps.Refused:
+                        continue                                   # content-bundled releases
+                    self.assertEqual((path.name, ps.sniff_payload(data, info)), (path.name, key))
+                    self.assertEqual(ps.identify(data, info), key)
+                    seen += 1
+        if not seen:
+            self.skipTest("official firmware corpus (firmware/) not present")
 
     @corpus
     def test_cli_refuses_already_converted(self):
