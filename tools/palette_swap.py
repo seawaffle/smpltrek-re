@@ -88,14 +88,14 @@ DEVICES = {
     },
 }
 
-# Where each product's mmtd sections load in DDR, from the platform map
-# (docs/01-platform-map.md). Used ONLY as a sanity check that the payload
+# A product name that every official image of that product contains and the other
+# two products' images do not (checked on all 13 official releases, 2026-12-02;
+# every Lofi-12 XT and CyDrums image also holds "SmplTrek" once, so a SmplTrek
+# image is one with neither name). Used ONLY as a sanity check that the payload
 # matches the product the file is sealed as -- never to modify anything.
-PAYLOAD_RANGES = [
-    ("smpltrek", 0xC0000000, 0xC2000000),
-    ("cydrums", 0xC2000000, 0xC2A80000),
-    ("lofi12", 0xC2A80000, 0xC3000000),
-]
+# Load addresses cannot tell the products apart: Lofi-12 XT 1.1.156 and 1.2.179
+# load in the same DDR range as CyDrums.
+PAYLOAD_NAMES = {"lofi12": b"Lofi-12", "cydrums": b"CyDrums"}
 
 
 class Refused(Exception):
@@ -228,11 +228,14 @@ def identify(data, info):
     return hits[0]  # family word differs per device here, so at most one hit
 
 
-def sniff_payload(info):
-    """Guess the product from where the mmtd sections load (heuristic)."""
-    for key, low, high in PAYLOAD_RANGES:
-        if low <= info["entry"] < high:
-            return key
+def sniff_payload(data, info):
+    """Guess the product from the names in the system image (heuristic)."""
+    image = data[info["mmtd_offset"]:info["mmtd_offset"] + info["mmtd_size"]]
+    hits = [key for key, name in PAYLOAD_NAMES.items() if name in image]
+    if len(hits) == 1:
+        return hits[0]
+    if not hits and b"SmplTrek" in image:
+        return "smpltrek"
     return None
 
 
@@ -360,11 +363,11 @@ def main(argv=None):
         print(f"Sealed for      : {source['label']} (family word {source['family']}, "
               f"CRCs verified with its seeds)")
 
-        payload = sniff_payload(info)
+        payload = sniff_payload(data, info)
         if payload is not None and payload != source_key:
             raise Refused(
-                f"this file is sealed as {source['label']} but its code loads at\n"
-                f"0x{info['entry']:08X}, which looks like {DEVICES[payload]['label']}.\n"
+                f"this file is sealed as {source['label']} but the app inside it\n"
+                f"is the {DEVICES[payload]['label']}'s.\n"
                 "  It is probably ALREADY a converted file. Start from a fresh\n"
                 "  official firmware instead of converting twice.")
 

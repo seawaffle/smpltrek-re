@@ -4,6 +4,15 @@ A step-by-step guide to `tools/palette_swap.py`, written for someone who has nev
 needed, but you will type two commands and you will be installing unofficial firmware on your device, so read
 "Before you decide" first.
 
+## The web page
+
+The same conversion is available as a web page, with nothing to install: `site/` in this repository,
+published at <https://seawaffle.github.io/smpltrek-re/>. Choose
+the unit you own, drop the official `.zip` (or the `.bin` from inside it), and it downloads the converted file. The
+file is checked and converted in the browser and is not uploaded. It applies the same checks and writes the same
+bytes as `tools/palette_swap.py` (`tools/test_palette_swap_web.py` compares the two on every official system-only
+release). Everything under "Before you decide" below applies to it unchanged; with the page, skip steps 3 and 4.
+
 ## What it does
 
 SmplTrek, Lofi-12 XT and CyDrums are built on the same circuit board. Each device only accepts update files made
