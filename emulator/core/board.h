@@ -16,6 +16,7 @@
 #include "codec.h"
 #include "mcasp.h"
 #include "usb.h"
+#include "pru.h"
 
 struct BoardAccess {
     uint64_t cycle;
@@ -206,6 +207,22 @@ public:
     } gpio_trace;
     void gpio_watch(unsigned bank, unsigned pin, bool on, uint64_t cycle);
     std::function<void(uint32_t, uint32_t, uint32_t)> dma_copy;
+    // The PRUs (pru.h). They run in steps of PRU_QUANTUM CPU cycles, at multiples of it: an instruction's effect
+    // on the board, and the DSP's on a PRU, can be that much late, never early, and the same in every run.
+    // Their bus accesses carry the PC 0xfffffff1 (PRU0) or 0xfffffff2 (PRU1) in traces and PSC violations.
+    static constexpr uint64_t PRU_QUANTUM = 64;
+    Pru pru;
+    uint64_t pru_now = 0;                        // the board time PRU bus accesses happen at
+    bool pru_busy = false;
+    bool pru_tolerant = false;                   // see enable(): PRU accesses to modules that are off
+    uint64_t pru_refused = 0;
+    std::function<uint32_t(uint32_t, uint32_t)> bus_load;            // RAM outside the board, for the PRUs
+    std::function<void(uint32_t, uint32_t, uint32_t)> bus_store;
+    // The DSP's local reset (PSC0 MDCTL15 LRST, SPRUH79C 8.2.2.2), whoever writes it: the DSP itself, a PRU or
+    // the host. dsp_held: LRST is 0. dsp_reset counts every change the CPU has not acted on yet.
+    bool dsp_held = false;
+    uint32_t dsp_reset = 0;
+    uint32_t dsp_entry() const;                  // HOST1CFG's address
     Oled oled;
     std::array<Nor, 2> flash;
     I2c i2c;

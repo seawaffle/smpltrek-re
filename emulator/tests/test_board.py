@@ -250,11 +250,11 @@ class Board(unittest.TestCase):
                 self.assertEqual(self.get(cpu, base + 0x128), 1)
                 cpu.run(1)
                 self.assertEqual(self.get(cpu, base + 0x128), 0)
-                self.assertEqual(self.get(cpu, base + 0x80c), 0x1f03)
+                self.assertEqual(self.get(cpu, base + 0x80c), 0x1e03)   # LRST reads 0 outside the DSP's module
                 self.put(cpu, base + 0xa0c, 2)
                 self.put(cpu, base + 0x120, 1)
                 cpu.run(16)
-                self.assertEqual(self.get(cpu, base + 0x80c), 0xf02)
+                self.assertEqual(self.get(cpu, base + 0x80c), 0xe02)
 
     def enable_module(self, cpu, base, module):
         self.put(cpu, base + 0xa00 + module * 4, 3)

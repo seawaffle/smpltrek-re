@@ -17,7 +17,8 @@ experiment, STEP 9 and 10): with POWER held it holds the DSP in local reset, run
 `--no-teardown`), sets HOST1CFG and releases the DSP at ADDRESS. ADDRESS is code already in memory: the
 bootloader's own entry (the default for a bare `--reenter`), or a stub in the running SYSTEM that prepares the
 chip and branches there. In Python, `Bootloader` gives the same steps one at a time: hold(), write32(),
-module_off(), teardown(), release().
+module_off(), teardown(), release(). The same register writes made by a PRU program have the same effect
+(README.md, "The PRUs").
 """
 import argparse
 import json
@@ -36,7 +37,6 @@ RAM = ((0xc0000000, 0x08000000, None), (0x11800000, 0x40000, 0x00800000), (0x11e
 PSC0, PSC1, MDSTAT, MDCTL, PTCMD, PTSTAT = 0x01c10000, 0x01e27000, 0x800, 0xa00, 0x120, 0x128
 KICK0R, KICK1R, HOST1CFG = 0x01c14038, 0x01c1403c, 0x01c14044
 SYSTEM_AT, SYSTEM_AREA = 0x40000, 0x400000      # SYSTEM's place in flash device 0 (docs/05-bootloader.md)
-PARK = 0x8001ffe0                               # the held CPU spins here: the last 32 bytes of shared RAM
 STUB = 0x8001fc00                               # release()'s branch stub for an unaligned entry
 # BOOT 1.0.17 (the A4 dump), from docs/05-bootloader.md and the traces in README.md "Running the bootloader".
 BOOT_1_0_17 = dict(entry=0xc70a1160, pend=0xc70a46b0, power_on_check=0xc708f92c, power_on_check_return=0xc7089f70,
@@ -102,7 +102,7 @@ class Bootloader:
         self.origin = 0                                     # the cycle times are counted from: the last (re)start
         self.events, self.waits, self.sleeps = [], [], []
         self._frames, self._picture, self._trace, self._in_system = 0, None, 0, False
-        self._returns, self._held, self._parked = set(), None, None
+        self._returns, self._held = set(), None
         self.note("bootloader entry")
 
     # -- time and the timeline ------------------------------------------------------------------------------
@@ -213,15 +213,13 @@ class Bootloader:
 
     # -- the local reset ------------------------------------------------------------------------------------
     def hold(self):
-        """PSC0 MDCTL15 LRST low: the DSP is held in local reset. Board time goes on (run() still works); the
-        peripherals, memory and the megamodule's registers stay as they are."""
+        """PSC0 MDCTL15 LRST low: the DSP is held in local reset. Board time and the PRUs go on (run() still
+        works); the peripherals, memory and the megamodule's registers stay as they are."""
         if self._held is not None:
             raise ValueError("the DSP is already held")
         self._held = self.read32(PSC0 + MDCTL + 4 * 15)
         self.write32(PSC0 + MDCTL + 4 * 15, self._held & ~0x100)
-        self._parked = self.cpu.read(PARK, 32)
-        self.cpu.write(PARK, struct.pack("<8I", 0x00000010, 0x00008000, 0, 0, 0, 0, 0, 0))   # b .S1 self; nop 5
-        self.cpu.local_reset(PARK)
+        self.run(0.001)
         self._in_system = False
         self.note("DSP held in local reset")
 
@@ -267,10 +265,8 @@ class Bootloader:
         self.write32(KICK0R, 0x83e70b13); self.write32(KICK1R, 0x95a4f1e0)
         self.write32(HOST1CFG, entry)
         self.run(0.1)
-        self.cpu.write(PARK, self._parked)
         self.write32(PSC0 + MDCTL + 4 * 15, self._held | 0x100)
         self._held = None
-        self.cpu.local_reset(entry)
         self.origin = self.cpu.state()["cycles"]
         self.waits.clear(); self.sleeps.clear()
         self.note(f"released at {entry:#010x}")

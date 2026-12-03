@@ -5,6 +5,7 @@
 #include <string>
 #include <unordered_set>
 
+static int psc_module(uint32_t address);
 namespace {
 struct InvalidateDeadline {
     uint64_t &value;
@@ -61,6 +62,34 @@ void Board::enable(unsigned profile) {
     psc_violations.clear(); psc_logged = 0; psc_strict = false;
     deadline = 0; eager_polling = false;
     psc_deadline.fill(UINT64_MAX);
+    pru.power_on(); pru_now = 0; dsp_held = false; dsp_reset = 0;
+    pru.clock_running = [this] { return (registers[PSC[0] + 0x800 + 13 * 4] & 63) == 3; };
+    // A PRU's access the model cannot carry out stops the run, named as the PRU's. One case can be let through:
+    // a register of a module that is not enabled, which some device models refuse outright. What the chip does
+    // there is not known; with pru_tolerant the load reads 0 and the store is dropped, counted in pru_refused
+    // (the PSC violation is recorded either way).
+    pru_tolerant = false; pru_refused = 0;
+    auto refused = [this](uint32_t address, unsigned core, bool write, const std::exception &error) {
+        int found = psc_module(address);
+        if (pru_tolerant && found >= 0 && (registers[PSC[unsigned(found) >> 8] + 0x800 + (unsigned(found) & 0xff) * 4] & 63) != 3) {
+            pru_refused++; return;
+        }
+        char text[64];
+        std::snprintf(text, sizeof text, "PRU%u: %s 0x%08x: ", core, write ? "store to" : "load from", address);
+        throw std::runtime_error(std::string(text) + error.what());
+    };
+    pru.bus_read = [this, refused](uint32_t address, unsigned size, unsigned core) -> uint32_t {
+        try {
+            if (contains(address, size)) return read(address, size, pru_now, 0xfffffff1 + core);
+            return bus_load(address, size);
+        } catch (const std::exception &error) { refused(address, core, false, error); return 0; }
+    };
+    pru.bus_write = [this, refused](uint32_t address, uint32_t value, unsigned size, unsigned core) {
+        try {
+            if (contains(address, size)) write(address, value, size, pru_now, 0xfffffff1 + core);
+            else bus_store(address, value, size);
+        } catch (const std::exception &error) { refused(address, core, true, error); }
+    };
     edma = Edma{};
     edma.copy = [this](uint32_t src, uint32_t dst, uint32_t size) { dma_copy(src, dst, size); };
     edma.interrupt = [this] { event(8); };
@@ -166,7 +195,8 @@ void Board::enable(unsigned profile) {
             // are SPRUH79C's defaults. What BOOT 1.0.17 leaves on is not traced (UNKNOWNS.md, "Clocks").
             psc_assumed[index][module] = index ? module == 6 || (gpio_handoff && module == 3) : power_on && module == 4;
             registers[base + 0xa00 + module * 4] = (on ? 3 : 0) | (index == 0 && module == 15 ? 0x100 : 0);
-            registers[base + 0x800 + module * 4] = 0xb00 | (on ? 0x1403 : 0);
+            registers[base + 0x800 + module * 4] = 0xa00 | (on ? 0x1403 : 0);
+            if (index == 0 && module == 15) registers[base + 0x800 + 60] = 0x1d03;   // as the unit reads it
         }
     }
     registers[INTC + 0x104] = 0x07060504;
@@ -201,6 +231,10 @@ void Board::enable(unsigned profile) {
     registers[SYSCFG + 0x3c] = power_on ? 0 : 0x95a4f1e0;
     registers[SYSCFG1 + 0xc] = 0xffffffff;
     registers[SYSCFG1 + 0x10] = 0xc3ffffff;
+}
+uint32_t Board::dsp_entry() const {
+    auto found = registers.find(SYSCFG + 0x44);
+    return found == registers.end() ? 0x00700000u : found->second & 0xfffffc00u;
 }
 void Board::reserved_guard() const {
     auto value = [this](uint32_t address) { auto found = registers.find(address); return found == registers.end() ? 0u : found->second; };
@@ -241,6 +275,7 @@ bool Board::device(uint32_t address, uint32_t size) const {
         (address >= SYSCFG1 && uint64_t(address) + size <= SYSCFG1 + 0x1c) ||
         (address >= DDRC && uint64_t(address) + size <= uint64_t(DDRC) + 0x1000) ||
         (address >= EDMA && uint64_t(address) + size <= EDMA + 0x8000) ||
+        (address >= Pru::BASE && uint64_t(address) + size <= Pru::BASE + Pru::SIZE) ||
         (address >= MMCSD && uint64_t(address) + size <= MMCSD + 0x78) ||
         (address >= I2C0 && uint64_t(address) + size <= I2C0 + 0x60) ||
         (address >= USB0 && uint64_t(address) + size <= USB0 + 0x10000) ||
@@ -389,8 +424,13 @@ void Board::complete_psc(unsigned index) {
         // SwRstDisable and SyncReset hold the module in reset (SPRUH79C 8.2.2, Table 8-3): entering either from
         // Disable or Enable puts the peripheral's registers back to their reset values.
         if (next < 2 && (registers[base + 0x800 + module * 4] & 63) >= 2) module_reset(index, module);
-        registers[base + 0x800 + module * 4] = 0xb00 | next |
+        // LRST (bit 8) reads 0 outside the DSP's module: the unit read MDSTAT4 00000A00 in SwRstDisable (Enaga
+        // unit session 11), where the TRM's figure gives R-1.
+        registers[base + 0x800 + module * 4] = 0xa00 | next |
             (next == 1 || next == 3 ? 0x1000 : 0) | (next == 2 || next == 3 ? 0x400 : 0);
+        // The DSP's own module: LRSTDONE reads 0 and LRST follows MDCTL15 (the unit reads MDSTAT15 00001D03).
+        if (index == 0 && module == 15)
+            registers[base + 0x800 + 60] = (registers[base + 0x800 + 60] & ~0x300u) | (registers[base + 0xa00 + 60] & 0x100);
     }
     registers[base + 0x128] = 0; psc_deadline[index] = UINT64_MAX;
 }
@@ -408,6 +448,7 @@ void Board::module_reset(unsigned index, unsigned module) {
     } else if (index == 0 && module == 5) {
         SdCard card = std::move(mmcsd.card); mmcsd.reset(); mmcsd.card = std::move(card);
     } else if (index == 0 && module == 9) uart[0].reset();
+    else if (index == 0 && module == 13) pru.module_reset();
     else if (index == 1 && module == 7) mcasp.module_reset();
     else if (index == 1 && module == 10) spi[1].reset();
     else if (index == 1 && (module == 12 || module == 13)) uart[module - 11].reset();
@@ -578,6 +619,11 @@ void Board::advance(uint64_t cycle) {
         if (cycle) mmcsd.advance(cycle - 1);
         complete_psc(i);
     }
+    if (pru.running() && !pru_busy) {
+        // A PRU's own bus access can come back here (a register read advances its device): not into the PRUs.
+        struct Busy { bool &flag; Busy(bool &f) : flag(f) { flag = true; } ~Busy() { flag = false; } } busy{pru_busy};
+        pru_now = cycle; pru.run(cycle - cycle % PRU_QUANTUM);
+    }
     for (auto &controller : spi) controller.advance(cycle);
     while (cycle >= panel.next) {
         unsigned channel = PanelStream::ORDER[panel.position / 3], part = panel.position % 3;
@@ -610,6 +656,7 @@ void Board::advance(uint64_t cycle) {
     deadline = std::min({deadline, panel.next, midi.next});
     if (!gpio_scheduled.empty()) deadline = std::min(deadline, gpio_scheduled.front().cycle);
     deadline = std::min({deadline, mmcsd.next_event(), i2c.next_event(), mcasp.next_event(), usb.next_event()});
+    if (pru.running()) deadline = std::min(deadline, cycle - cycle % PRU_QUANTUM + PRU_QUANTUM);
 }
 void Board::record(uint32_t address, uint32_t value, uint32_t size, bool write, uint64_t cycle, uint32_t pc) {
     log[accesses++ % log.size()] = BoardAccess{cycle, pc, address, value, size, uint32_t(write)};
@@ -729,7 +776,13 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
         uint32_t base = PSC[index], off = address - base, count = index ? 32 : 16;
         if (off >= 0xa00 && off < 0xa00 + count * 4 && !(off & 3)) {
             if ((value & 7) > 3) throw std::runtime_error("PSC automatic sleep/wake is not implemented");
-            registers[address] = value & (index ? 0x80000007 : 0x80000707); return;
+            uint32_t before = registers[address];
+            registers[address] = value & (index ? 0x80000007 : 0x80000707);
+            if (index == 0 && off == 0xa00 + 15 * 4 && ((before ^ registers[address]) & 0x100)) {
+                dsp_held = !(registers[address] & 0x100); dsp_reset++;       // LRST acts at once, with no PTCMD
+                registers[base + 0x800 + 15 * 4] = (registers[base + 0x800 + 15 * 4] & ~0x100u) | (registers[address] & 0x100);
+            }
+            return;
         }
         if (off == 0x120) {
             registers[base + 0x128] |= value & 3;
@@ -808,7 +861,7 @@ static int psc_module(uint32_t address) {
     struct Range { uint32_t start, end; int module; };
     static constexpr Range ranges[] = {
         {0x01c00000, 0x01c08000, 0x000}, {0x01c08000, 0x01c08400, 0x001}, {0x01c08400, 0x01c08800, 0x002},
-        {0x01c41000, 0x01c41080, 0x004}, {0x01c40000, 0x01c40078, 0x005}, {0x01c42000, 0x01c42038, 0x009},
+        {Pru::BASE, Pru::BASE + Pru::SIZE, 0x00d}, {0x01c41000, 0x01c41080, 0x004}, {0x01c40000, 0x01c40078, 0x005}, {0x01c42000, 0x01c42038, 0x009},
         {0x01e00000, 0x01e10000, 0x101}, {0x01e26000, 0x01e260d8, 0x103}, {DDRC, DDRC + 0x1000, 0x106},
         {0x01d00000, 0x01d03000, 0x107}, {0x01f0e000, 0x01f0e080, 0x10a}, {0x01e28000, 0x01e28060, 0x10b},
         {0x01d0c000, 0x01d0c038, 0x10c}, {0x01d0d000, 0x01d0d038, 0x10d},
@@ -848,6 +901,11 @@ uint32_t Board::read(uint32_t address, uint32_t size, uint64_t cycle, uint32_t p
         if (usb_reserved_reads.size() < 4096) usb_reserved_reads.push_back({cycle, 0, pc, address, size});
         record(address, 0, size, false, cycle, pc);
         return 0;
+    }
+    if (address - Pru::BASE < Pru::SIZE) {
+        uint32_t value = pru.read(address - Pru::BASE, size, cycle);
+        if (trace) record(address, value, size, false, cycle, pc);
+        return value;
     }
     if (address >= USB0 && address < USB0 + 0x10000) {
         uint32_t value = usb.read(address - USB0, size, cycle);
@@ -899,6 +957,7 @@ void Board::write(uint32_t address, uint32_t value, uint32_t size, uint64_t cycl
         return;
     }
     if (trace) record(address, value, size, true, cycle, pc);
+    if (address - Pru::BASE < Pru::SIZE) { pru.write(address - Pru::BASE, value, size, cycle); return; }
     if (address >= USB0 && address < USB0 + 0x10000) { usb.write(address - USB0, value, size, cycle); return; }
     if (address >= MCASP0 && address < MCASP0 + 0x2004) {
         mcasp.write(address - MCASP0, value, size, cycle); return;

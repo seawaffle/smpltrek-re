@@ -19,7 +19,8 @@ The default input is the local `firmware/smpltrek/SmplTrek v3.2.174.zip`. No pro
 with the emulator or its synthetic tests. The runner checks the container CRCs and section hashes,
 loads its entry and sections unchanged, and maps DDR, L2, L1P/L1D and shared RAM. DSP-local addresses
 alias their global RAM. It assumes clocks/DDR established by the bootloader, with explicitly modeled
-cache and SYSCFG handoff state; it does not execute the ROM. `bootloader.py` runs the unit's bootloader from a
+cache and SYSCFG handoff state; it does not execute the ROM. `pru.h` models the two PRU cores (PRUv1 code, their RAMs and
+control registers, the system bus), stepped every 64 CPU cycles. `bootloader.py` runs the unit's bootloader from a
 dump instead, from an assumed power-on state (profile 2), and `c6_local_reset` restarts the CPU alone, as the
 DSP's local reset does.
 

@@ -272,6 +272,14 @@ class Machine {
 public:
     Machine() {
         indirect_read.fill(UINT32_MAX); indirect_write.fill(UINT32_MAX);
+        // RAM as the PRUs reach it over the system bus: no permissions beyond "mapped", and stores go through
+        // the instruction-cache invalidation path like any other.
+        board.bus_load = [this](uint32_t address, uint32_t size) { return uint32_t(load(address, size)); };
+        board.bus_store = [this](uint32_t address, uint32_t value, uint32_t size) {
+            uint8_t bytes[4];
+            for (unsigned i = 0; i < size; i++) bytes[i] = uint8_t(value >> (i * 8));
+            write(address, bytes, size, true, 0xfffffff1);
+        };
         board.dma_copy = [this](uint32_t src, uint32_t dst, uint32_t size) {
             // MMIO arrays retain bus widths; RAM goes through normal permission and
             // instruction-cache invalidation paths. DMA accesses have a distinct trace PC.
@@ -710,6 +718,14 @@ public:
         pc = entry; cycles = packets = 0; idle = 0; status = C6_BUDGET; error.clear(); fault_address = 0; held[0] = held[1] = 0;
         return_address = sentinel; stop_on_return = stop;
         if (stop) regs[35] = sentinel; // B3, as a caller returning from a function.
+    }
+    // PSC0 MDCTL15's LRST bit changed (the DSP itself, a PRU or the host wrote it). Held: the CPU core is in
+    // reset, shown here as an endless idle at HOST1CFG's address that takes no interrupt, while board time and the
+    // PRUs go on. Released: it restarts there.
+    void local_reset_changed() {
+        board.dsp_reset = 0;
+        local_reset(board.dsp_entry());
+        if (board.dsp_held) idling = true;
     }
     // The DSP's local reset released (PSC0 MDCTL15 LRST 0 then 1; SPRUH79C 8.2.2.2, 10.5.6 HOST1CFG): the CPU core
     // restarts at `entry` with its registers at their reset values. Time goes on, and nothing outside the CPU
@@ -2537,7 +2553,7 @@ public:
         if (held_cycle) return;
         bool settled = !pending_count && late.empty() && branches.empty() && irq_writes.empty() &&
             !interrupt_due && !loop_active && draining.empty() && !idle && status == C6_BUDGET &&
-            !board.pending_interrupts && !sat_due && !exception_ready();
+            !board.pending_interrupts && !sat_due && !exception_ready() && !board.dsp_reset;
         uint64_t blocked = interrupt_blocked_until > cycles ? interrupt_blocked_until - cycles : 0;
         bool again = false; // Measure the next period from this same landing.
         if (r.recording || r.proven) {
@@ -2563,7 +2579,8 @@ public:
                     r.skips += count != 0; r.skipped_cycles += count * r.period; r.skipped_packets += count * r.issued;
                     // Only an event inside this run's budget may run early: the host must never
                     // see a device ahead of the cycle count it is given.
-                    if (!r.constant || due > r.run_end || due - cycles > r.period || !look_ahead(due)) break;
+                    // A device run early may be a PRU changing the DSP's local reset: back to the run loop for it.
+                    if (!r.constant || due > r.run_end || due - cycles > r.period || !look_ahead(due) || board.dsp_reset) break;
                 }
                 return;
             }
@@ -2606,6 +2623,7 @@ public:
         return true;
     }
     bool interrupt() {
+        if (board.dsp_held) [[unlikely]] return false;   // held in local reset: nothing is taken
         if (interrupt_due) {
             if (cycles < interrupt_due) return true;
             pc = interrupt_target; idle = 0; idling = false; interrupt_due = 0;
@@ -2718,6 +2736,7 @@ public:
             [[maybe_unused]] uint64_t previous_packets = packets;
             [[maybe_unused]] bool was_draining = !draining.empty();
             [[maybe_unused]] uint32_t issue_pc = pc;
+            if (board.dsp_reset) [[unlikely]] local_reset_changed();
             if (reload_pending) [[unlikely]] reload_step();
             if (idling) [[unlikely]] idle = 0x40000000; // Never runs out; only the events above end it.
             if (interrupt()) {
@@ -2858,6 +2877,22 @@ int c6_write(void *handle, uint32_t address, const void *data, uint32_t size) {
 }
 int c6_reset(void *handle, uint32_t pc, uint32_t sentinel, uint32_t stop) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] { m->reset(pc, sentinel, stop); });
+}
+int c6_pru_state(void *handle, uint32_t core, uint64_t *fields, uint32_t *registers) {
+    auto m = static_cast<Machine *>(handle); return guarded(m, [&] {
+        if (!m->board.enabled || core > 1) throw std::runtime_error("expected PRU 0 or 1 on an enabled board");
+        const auto &c = m->board.pru.core[core];
+        uint64_t values[] = {c.enabled, c.pc, c.cycle_count, c.counting, c.executed, c.strays, c.bus_reads, c.bus_writes,
+                             c.halts, m->board.pru.dsp_strays, m->board.dsp_held, c.next, m->board.pru_refused};
+        std::copy(std::begin(values), std::end(values), fields);
+        std::copy(c.r.begin(), c.r.end(), registers);
+    });
+}
+int c6_pru_tolerant(void *handle, uint32_t enabled) {
+    auto m = static_cast<Machine *>(handle); return guarded(m, [&] {
+        if (!m->board.enabled) throw std::runtime_error("the board is not enabled");
+        m->board.pru_tolerant = enabled;
+    });
 }
 int c6_local_reset(void *handle, uint32_t pc) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] { m->local_reset(pc); });
