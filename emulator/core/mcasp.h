@@ -31,6 +31,7 @@ public:
     uint64_t transmitted = 0, received = 0, underruns = 0, overruns = 0;
     std::deque<AudioWord> output;
     void reset();
+    void module_reset();
     // Raw little-endian slot pairs at the digital ADC boundary; copied before RX starts.
     void load_input(const uint8_t *data, uint32_t size, bool loop);
     void input_stats(uint64_t *fields) const;

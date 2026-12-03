@@ -31,7 +31,7 @@ constexpr std::array<uint32_t, 4> TIMER{0x01c20000, 0x01c21000, 0x01f0c000, 0x01
 // T64P0_TINT12, T64P1_TINT12, T64P2_TINTALL, T64P3_TINTALL (only the 1:2 half of each timer is modelled).
 constexpr std::array<unsigned, 4> TIMER_EVENT{4, 40, 25, 86};
 bool syscfg(uint32_t off) {
-    return off == 0x38 || off == 0x3c || off == 0x40 || off == 0x110 || off == 0x114 || off == 0x118 ||
+    return off == 0x38 || off == 0x3c || off == 0x40 || off == 0x44 || off == 0x110 || off == 0x114 || off == 0x118 ||
            (0x120 <= off && off <= 0x18c && !(off & 3));
 }
 bool timer_register(uint32_t off) {
@@ -49,7 +49,8 @@ bool cache_command(uint32_t offset) {
 }
 }
 
-void Board::enable(bool gpio_handoff) {
+void Board::enable(unsigned profile) {
+    bool gpio_handoff = profile == 1, power_on = profile == 2;
     reserved_low_writes = false; reserved_writes.clear();
     reserved_low_reads = false; reserved_read_count = 0; reserved_reads.clear();
     usb_reserved_count = 0; usb_reserved_reads.clear();
@@ -151,18 +152,19 @@ void Board::enable(bool gpio_handoff) {
     gpio_trace = GpioTrace{}; gpio_trace.watch[3] = 1u << (16 + 9);
     gpio_inputs = {0, 0xd4010000, 0x05b50001, 0, 0};
     for (unsigned pair = 0; pair < 5; pair++) registers[GPIO + 0x10 + pair * 0x28] = 0xffffffff;
-    // Bootloader handoff keeps GP4[11] (power hold) asserted.
-    registers[GPIO + 0x60] &= ~(1u << 11); registers[GPIO + 0x64] = 1u << 11;
+    // Bootloader handoff keeps GP4[11] (power hold) asserted. At a power-on every pin is still an input.
+    if (!power_on) { registers[GPIO + 0x60] &= ~(1u << 11); registers[GPIO + 0x64] = 1u << 11; }
     for (unsigned index = 0; index < PSC.size(); index++) {
         uint32_t base = PSC[index], count = index ? 32 : 16;
         registers[base + 0x200] = registers[base + 0x204] = 1;
         registers[base + 0x300] = registers[base + 0x304] = 0x001ff101; // PDCTLn reset (SPRUH79C 8.6.13/14)
         for (unsigned module = 0; module < count; module++) {
             // Default enabled interconnect/DSP/RAM plus DDR inherited from the loader.
-            bool on = index ? module >= 24 || module == 6 || (gpio_handoff && module == 3) : module == 11 || module == 12 || module == 15;
+            bool on = index ? module >= 24 || module == 6 || (gpio_handoff && module == 3)
+                            : module == 11 || module == 12 || module == 15 || (power_on && module == 4);
             // DDR (PSC1 6) and, with the GPIO hand-off, GPIO (PSC1 3) are the bootloader's assumed state; the rest
             // are SPRUH79C's defaults. What BOOT 1.0.17 leaves on is not traced (UNKNOWNS.md, "Clocks").
-            psc_assumed[index][module] = index == 1 && (module == 6 || (gpio_handoff && module == 3));
+            psc_assumed[index][module] = index ? module == 6 || (gpio_handoff && module == 3) : power_on && module == 4;
             registers[base + 0xa00 + module * 4] = (on ? 3 : 0) | (index == 0 && module == 15 ? 0x100 : 0);
             registers[base + 0x800 + module * 4] = 0xb00 | (on ? 0x1403 : 0);
         }
@@ -178,13 +180,25 @@ void Board::enable(bool gpio_handoff) {
     // L2 all SRAM (bits 16 and 24 are read-only identity), L1P and L1D fully cache, and these MAR bits.
     registers[CACHE] = 0x01010000; registers[CACHE + 0x20] = 4; registers[CACHE + 0x40] = 3;
     for (unsigned index : {17, 128, 192, 193, 194, 195, 199}) registers[CACHE + 0x8000 + index * 4] = 1;
+    // Power-on profile (2): where BOOT 1.0.17 itself starts, as the boot ROM is assumed to leave the chip after
+    // the AIS stream (emulator/README.md, "Running the bootloader"). SPRUFK5A reset values for the cache: L2 all
+    // RAM, L1P and L1D all cache, nothing in DDR cacheable. SPI0 on (the ROM read the flash through it), DDR2 on
+    // (AIS function 3), GPIO off, every GPIO an input, SYSCFG locked.
+    if (power_on) {
+        registers[CACHE + 0x20] = registers[CACHE + 0x40] = 7;
+        for (unsigned index : {17, 128, 192, 193, 194, 195, 199}) registers[CACHE + 0x8000 + index * 4] = 0;
+    }
     // SPRUH79C reset values of SYSCFG0 registers the model only stores.
     registers[SYSCFG + 0x110] = 0x44442222; registers[SYSCFG + 0x114] = 0x44440000; registers[SYSCFG + 0x118] = 0x54604404;
     registers[SYSCFG + 0x170] = 0xffffffff;                                   // SUSPSRC
+    // HOST1CFG, where the DSP starts when its local reset is released: the boot ROM (SPRUH79C 10.5.6: bits 31-10 hold the
+    // address, the rest is reserved). The unit reads 00700001 (Enaga unit session 7), so bit 0 reads 1 here.
+    // Only stored: the harness passes the address to c6_local_reset.
+    registers[SYSCFG + 0x44] = 0x00700001;
     registers[SYSCFG + 0x188] = registers[SYSCFG + 0x18c] = 0xff00;           // CFGCHIP3, CFGCHIP4
     // KICK0R/KICK1R hold the unlock keys: the bootloader's assumed hand-off (its SYSCFG writes are not traced).
-    registers[SYSCFG + 0x38] = 0x83e70b13;
-    registers[SYSCFG + 0x3c] = 0x95a4f1e0;
+    registers[SYSCFG + 0x38] = power_on ? 0 : 0x83e70b13;
+    registers[SYSCFG + 0x3c] = power_on ? 0 : 0x95a4f1e0;
     registers[SYSCFG1 + 0xc] = 0xffffffff;
     registers[SYSCFG1 + 0x10] = 0xc3ffffff;
 }
@@ -372,10 +386,33 @@ void Board::complete_psc(unsigned index) {
         unsigned domain = module == count - 1 ? 1 : 0;
         if (!(domains & (1u << domain))) continue;
         uint32_t next = registers[base + 0xa00 + module * 4] & 7;
+        // SwRstDisable and SyncReset hold the module in reset (SPRUH79C 8.2.2, Table 8-3): entering either from
+        // Disable or Enable puts the peripheral's registers back to their reset values.
+        if (next < 2 && (registers[base + 0x800 + module * 4] & 63) >= 2) module_reset(index, module);
         registers[base + 0x800 + module * 4] = 0xb00 | next |
             (next == 1 || next == 3 ? 0x1000 : 0) | (next == 2 || next == 3 ? 0x400 : 0);
     }
     registers[base + 0x128] = 0; psc_deadline[index] = UINT64_MAX;
+}
+// A PSC module reset. The peripherals with a model here: EDMA3 CC0, SPI0, MMC/SD0, UART0 (PSC0 0, 4, 5, 9); McASP0,
+// SPI1, UART1, UART2 (PSC1 7, 10, 12, 13). What is outside the chip keeps its state: the SD card, the flash, the
+// display, the captured audio. Not reset: USB0 (PSC1 1), whose model also holds the host's side of the bus, and
+// the modules the model only stores registers for (GPIO, the EDMA transfer controllers).
+void Board::module_reset(unsigned index, unsigned module) {
+    if (index == 0 && module == 0) {
+        auto copy = std::move(edma.copy); auto interrupt = std::move(edma.interrupt);
+        edma = Edma{}; edma.copy = std::move(copy); edma.interrupt = std::move(interrupt);
+    } else if (index == 0 && module == 4) {
+        if (selected_flash >= 0) { flash[selected_flash].deselect(0); selected_flash = -1; }
+        spi[0].reset();
+    } else if (index == 0 && module == 5) {
+        SdCard card = std::move(mmcsd.card); mmcsd.reset(); mmcsd.card = std::move(card);
+    } else if (index == 0 && module == 9) uart[0].reset();
+    else if (index == 1 && module == 7) mcasp.module_reset();
+    else if (index == 1 && module == 10) spi[1].reset();
+    else if (index == 1 && (module == 12 || module == 13)) uart[module - 11].reset();
+    else return;
+    deadline = 0;
 }
 void Board::event(unsigned number) {
     if (number >= 128) throw std::runtime_error("invalid DSP event");
@@ -645,6 +682,9 @@ uint32_t Board::read_word(uint32_t address, uint64_t cycle) {
         if (group(off, 0x20) || group(off, 0x40)) return 0;
         if (group(off, 0xa0)) return registers[INTC + off - 0xa0] & ~registers[INTC + off - 0x20];
         if (group(off, 0xe0)) return registers[INTC + off - 0xe0] & ~registers[INTC + off - 0x20];
+        // INTXSTAT: no dropped interrupt is ever recorded here (the model keeps one pending bit per interrupt and
+        // does not detect a second event before the first is taken), so it reads 0. INTXCLR is write-only.
+        if (off == 0x180 || off == 0x184) return 0;
         throw unknown(address);
     }
     off = address - CACHE;
@@ -708,6 +748,7 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
         if (!syscfg(off)) throw unknown(address);
         if (off == 0x38 || off == 0x3c) { registers[address] = value; return; }
         if (registers[SYSCFG + 0x38] != 0x83e70b13 || registers[SYSCFG + 0x3c] != 0x95a4f1e0) return;
+        if (off == 0x44) { registers[address] = (value & 0xfffffc00) | 1; return; }
         if (off == 0x184) { usb.configure_phy(value, cycle); registers[address] = value & 0xffff; return; }
         uint32_t previous1 = 0, previous2 = 0;
         bool matrix_mux = keys_down && (off == 0x138 || off == 0x13c || off == 0x140 || off == 0x14c);
@@ -750,6 +791,7 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
             if (group(off, 0xc0)) excep_update();
             return;
         }
+        if (off == 0x184) return;   // INTXCLR: nothing recorded to clear
         throw unknown(address);
     }
     off = address - CACHE;

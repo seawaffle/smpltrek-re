@@ -535,7 +535,7 @@ public:
     uint64_t emifa_stores = 0;
     uint32_t emifa_address = 0, emifa_pc = 0;
     bool emifa(uint32_t address) const { return board.enabled && address - 0x40000000u < 0x20000000u; }
-    void enable_board(bool profile) {
+    void enable_board(unsigned profile) {
         for (const auto &region : regions)
             if (region.begin < 0x60000000u && region.end > 0x40000000u)
                 throw std::runtime_error("the board does not map RAM in the EMIFA range");
@@ -710,6 +710,15 @@ public:
         pc = entry; cycles = packets = 0; idle = 0; status = C6_BUDGET; error.clear(); fault_address = 0; held[0] = held[1] = 0;
         return_address = sentinel; stop_on_return = stop;
         if (stop) regs[35] = sentinel; // B3, as a caller returning from a function.
+    }
+    // The DSP's local reset released (PSC0 MDCTL15 LRST 0 then 1; SPRUH79C 8.2.2.2, 10.5.6 HOST1CFG): the CPU core
+    // restarts at `entry` with its registers at their reset values. Time goes on, and nothing outside the CPU
+    // changes: memory, the cache and interrupt controllers' registers and every peripheral stay as they were.
+    void local_reset(uint32_t entry) {
+        uint64_t now = cycles, executed = packets;
+        reset(entry, 0, false);
+        cycles = now; packets = executed;
+        recur.stop();
     }
     bool valid(const Packet &packet) const {
         for (uint32_t i = 0; i < packet.dependency_count; i++)
@@ -2850,6 +2859,9 @@ int c6_write(void *handle, uint32_t address, const void *data, uint32_t size) {
 int c6_reset(void *handle, uint32_t pc, uint32_t sentinel, uint32_t stop) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] { m->reset(pc, sentinel, stop); });
 }
+int c6_local_reset(void *handle, uint32_t pc) {
+    auto m = static_cast<Machine *>(handle); return guarded(m, [&] { m->local_reset(pc); });
+}
 int c6_set_register(void *handle, uint32_t reg, uint32_t value) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] {
         if (reg == TSCL || reg == TSCH) throw std::runtime_error("TSC debug writes are not implemented");
@@ -2949,8 +2961,8 @@ int c6_enable_board(void *handle) {
 }
 int c6_enable_board_profile(void *handle, uint32_t profile) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] {
-        if (profile > 1) throw std::runtime_error("unknown board handoff profile");
-        m->enable_board(profile == 1);
+        if (profile > 2) throw std::runtime_error("unknown board handoff profile");
+        m->enable_board(profile);
     });
 }
 int c6_nor_load(void *handle, uint32_t chip, uint32_t offset, const uint8_t *data, uint32_t size) {

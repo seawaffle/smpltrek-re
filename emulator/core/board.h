@@ -65,6 +65,7 @@ class Board {
     void schedule_timer(unsigned index, uint64_t cycle);
     void event(unsigned number);
     void complete_psc(unsigned index);
+    void module_reset(unsigned index, unsigned module);
     void reserved_guard() const;
     uint32_t gpio_levels(unsigned pair) const;
     void gpio_edges(unsigned pair, uint32_t previous);
@@ -132,7 +133,8 @@ public:
     uint32_t pending_interrupts = 0;
     bool excep_line = false;
     void excep_update();
-    void enable(bool gpio_handoff = false);
+    // profile: 0 the stock SYSTEM hand-off, 1 that with the GPIO clock on, 2 a power-on as the boot ROM leaves it.
+    void enable(unsigned profile = 0);
     void advance(uint64_t cycle);
     // Eager polling is the every-cycle reference, including during CPU waits.
     uint64_t next_event() const { return !enabled ? UINT64_MAX : eager_polling ? 0 : deadline; }

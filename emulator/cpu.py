@@ -42,6 +42,7 @@ class CPU:
             "read": (C.c_int, [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]),
             "write": (C.c_int, [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]),
             "reset": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32]),
+            "local_reset": (C.c_int, [C.c_void_p, C.c_uint32]),
             "set_register": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32]),
             "get_state": (C.c_int, [C.c_void_p, C.POINTER(State)]),
             "install": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_uint32,
@@ -279,6 +280,14 @@ class CPU:
             self.address(return_address)
         self.checked(self.lib.c6_reset(self.handle, entry, return_address or 0, return_address is not None))
 
+    def local_reset(self, entry):
+        """Release the DSP from a local reset (PSC0 MDCTL15 LRST): the CPU restarts at `entry`, the value HOST1CFG
+        held, with its registers at their reset values. The cycle count goes on and nothing else changes: memory,
+        the cache and interrupt-controller registers and all peripherals stay as they were."""
+        self.ensure_open()
+        self.address(entry)
+        self.checked(self.lib.c6_local_reset(self.handle, entry))
+
     def set_register(self, name, value):
         self.ensure_open()
         if name not in REGISTER or type(value) is not int:
@@ -399,7 +408,7 @@ class CPU:
 
     def enable_board(self, profile=0):
         self.ensure_open()
-        if type(profile) is not int or profile not in (0, 1):
+        if type(profile) is not int or profile not in (0, 1, 2):
             raise ValueError("unknown board handoff profile")
         self.checked(self.lib.c6_enable_board_profile(self.handle, profile))
 
