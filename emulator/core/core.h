@@ -83,6 +83,18 @@ int c6_alias(void *machine, uint32_t address, uint32_t target, uint64_t size);
 int c6_read(void *machine, uint32_t address, void *data, uint32_t size);
 int c6_write(void *machine, uint32_t address, const void *data, uint32_t size);
 int c6_reset(void *machine, uint32_t pc, uint32_t return_address, uint32_t stop_on_return);
+/* A PRU core (0 or 1): fields[13] = enabled, program counter (words), CYCLE, COUNTER_ENABLE, instructions executed,
+   loads and stores outside every block of its own map (they read 0 and write nothing), system-bus reads, system-bus
+   writes, HALTs, DSP-side accesses to the gaps of the PRU's global range (both cores' total), whether the DSP is held
+   in local reset, the CPU cycle its next instruction starts at, PRU accesses to modules that are off let through
+   (c6_pru_tolerant). registers[32] = R0-R31. */
+int c6_pru_state(void *machine, uint32_t core, uint64_t *fields, uint32_t *registers);
+/* A PRU access to a register of a module that is not enabled, where the device model refuses it: 0 (default) stops
+   the run with a fault naming the PRU; 1 reads 0 and drops the store, counted. What the chip does is not known. */
+int c6_pru_tolerant(void *machine, uint32_t enabled);
+/* The DSP's local reset released: the CPU restarts at pc with reset register values; cycles, memory, the board
+   and the megamodule's registers (cache, interrupt controller) are kept. */
+int c6_local_reset(void *machine, uint32_t pc);
 int c6_set_register(void *machine, uint32_t reg, uint32_t value);
 int c6_get_state(void *machine, c6_state *state);
 int c6_install(void *machine, uint32_t pc, uint32_t next_pc, uint32_t protected_load,
@@ -96,7 +108,8 @@ int c6_breakpoint(void *machine, uint32_t address, uint32_t enabled);
    it reset the chip, the cycle it did, the cause (1 the counter reached the period, 2 a wrong key). */
 int c6_watchdog_stats(void *machine, uint64_t *fields);
 int c6_enable_board(void *machine);
-/* profile 0 = stock SYSTEM, 1 = bare-metal GPIO-enabled bootloader handoff. */
+/* profile 0 = stock SYSTEM, 1 = bare-metal GPIO-enabled bootloader handoff, 2 = a power-on as the boot ROM is
+   assumed to leave it, for running the bootloader itself. */
 int c6_enable_board_profile(void *machine, uint32_t profile);
 /* Diagnostic reference path: poll every device each cycle instead of caching its next event. */
 int c6_board_eager_polling(void *machine, uint32_t enabled);

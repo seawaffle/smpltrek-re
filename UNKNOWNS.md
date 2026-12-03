@@ -140,7 +140,7 @@ Mapped in `docs/06-audio-engine.md`, claims AUD-1..AUD-12 (2026-11-17).
   the timings to decode the fields against.
 - Why PLLOUT 744 MHz exceeds SPRS590 Table 6-4's 600 MHz; whether the ROM table is SPRAB41's (SPRS590 cites SPRAAT2).
   `04-hardware-access.md` "State the bootloader leaves, and the clocks". S, D
-- Which PSC modules BOOT 1.0.17 leaves on at the jump. `04-hardware-access.md` "State the bootloader leaves, and the clocks". S, D
+- Which PSC modules BOOT 1.0.17 leaves on at the jump. `04-hardware-access.md` "State the bootloader leaves, and the clocks". Simulated 2026-12-02 (`docs/05-bootloader.md`, "The bootloader run in the emulator": EDMA3, SPI0, GPIO, DDR2 and SPI1 on, UART1 off); not read on the unit. D
 - Clock and voltage scaling (HW-73): whether the core regulator is fixed or adjustable (no I2C or known GPIO control
   in code); whether the app runs correctly with PLL0 lowered (the peripheral dividers to rescale are listed in
   `04-hardware-access.md` "No clock or voltage scaling after boot"). B (regulator), D (PLL0)

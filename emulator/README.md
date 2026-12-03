@@ -7,7 +7,7 @@ EDMA, SPI1 and the OLED panel, I2C0 and the TLV320AIC3106 codec, McASP0 audio, M
 card image, the SPI NOR flash, UART1 to the panel MCU, UART0 with a MIDI IN sender and timestamped
 MIDI OUT, USB0 as a device with a scripted USB 2.0 host (full or high speed), and the GPIO key matrix, encoders and SYNC pins. It runs SmplTrek, Lofi-12 XT and CyDrums updates (one board, the same panel) and a linked
 DSP program (ELF) you supply. It starts where the bootloader hands over to the SYSTEM image; the
-bootloader itself is not run. The emulator builds no firmware of its own, and no Sonicware code is
+unit's own bootloader can be run too, from a flash dump you supply ([Running the bootloader](#running-the-bootloader-2026-12-02)). The emulator builds no firmware of its own, and no Sonicware code is
 in this repository: download the updates into `firmware/` (layout in `firmware/README.md`).
 
 Requirements: Linux, Python 3.10 or newer and a C++20 host compiler (`g++` or `clang++` on the
@@ -91,7 +91,10 @@ against the stock firmware's behaviour:
 
 Not modelled, or modelled from assumption:
 
-- the bootloader and the AIS boot path (the run starts from a documented hand-off state);
+- the PRUs' interrupt controller, pins, SCAN and SLP (the cores, memories and control registers are:
+  [The PRUs](#the-prus-2026-12-03));
+- the boot ROM and its AIS stream (a run starts from a hand-off state, or from an assumed power-on state when
+  it runs the bootloader: [Running the bootloader](#running-the-bootloader-2026-12-02));
 - analogue audio (codec analogue stages, gain knobs), physical channel routing beyond the
   headphones check in M1 (even words = left, HW-61), and key bounce, ghosting and settling;
 - the panel MCU beyond its analogue report stream: no `A1` version reply, no jitter or bursts, an
@@ -1305,6 +1308,207 @@ Not as the manual says, or beyond it:
 Tests: `tests/test_board.py`, the four `test_watchdog_*` (states and the reset cycle in three polling modes, the
 kick sequence, write protection, wrong keys from the host and from guest code).
 
+## Running the bootloader (2026-12-02)
+
+`bootloader.py` runs the unit's own bootloader, BOOT 1.0.17, from where the boot ROM's AIS stream ends, and can
+restart it later through a DSP local reset. The bootloader and the flash contents come from a dump of a unit
+(`work/a4`, not in the repository; `docs/05-bootloader.md` "Reproduce"). Without the dump the tool and its tests
+(`tests/test_bootloader.py`) do nothing.
+
+```
+python3 -B emulator/bootloader.py                         # boots the SYSTEM in the dump
+python3 -B emulator/bootloader.py --system UPDATE.bin     # another update file's SYSTEM in its place
+python3 -B emulator/bootloader.py --erase-system          # no SYSTEM at all
+python3 -B emulator/bootloader.py --system UPDATE.bin --card card.img --reenter 0xC0400800 --after-ms 4000
+```
+
+**What a power-on is taken to be** (board profile 2, `enable_board(profile=2)`). Nothing here is observed; the
+boot ROM is not run:
+
+| State | Value | From |
+|---|---|---|
+| The bootloader's 11 sections in DDR, PC at 0xC70A1160, CPU registers at reset | | the AIS stream (`analysis/ais_extract.py`) |
+| DDR2 (PSC1 6) and SPI0 (PSC0 4) on, everything else at the TRM's default | | AIS function 3; the ROM read the flash through SPI0 |
+| L2CFG 0, L1PCFG 7, L1DCFG 7, no MAR bit set | | SPRUFK5A reset values (it gives L1PCFG and L1DCFG as "0h or 7h" by device; 7 assumed. The bootloader sets all three itself) |
+| KICK0R, KICK1R locked; pin multiplexing at reset | 0 | SPRUH79C reset values (the ROM's own SPI0 pin set-up is not modelled; the bootloader sets the pins again) |
+| Every GPIO an input, so GP4[11] (the power hold) is not driven | | SPRUH79C reset values |
+| All other DDR, and the on-chip RAM | 0 | assumed. The bootloader reads some of it before writing it (below) |
+| POWER (GP3[0]) | held low | the person's finger |
+| The boot ROM's own time (PLL lock, DDR set-up, 224 KiB read from flash) | not counted | times below start at the bootloader's entry |
+
+**The power-on, run** (emulated; SYSTEM is stock 3.2.174 from the dump, or Enaga 0.4.0 where marked):
+
+| Time from the bootloader's entry | What |
+|---|---|
+| 7.6 ms | its start-up is done (cache, MAR, pin multiplexing, PSC, timer tick). GP4[11] becomes an output, low. `power_on_check` starts |
+| 7.6 to 507.6 ms | `power_on_check` (0xC708F92C): ten times, sleep 50 ms and look at POWER. Not held: returns 0 at once and nothing more happens (no logo, no power hold) |
+| 507.6 ms | it returns 1 and drives GP4[11] high |
+| 557.6 to 564.6 ms | display power-up: sleeps of 50, 2 and 5 ms |
+| 564.7 ms | two things start together: the logo's frame goes to the display by DMA on SPI1, and SYSTEM's header is read from flash |
+| 571.7 ms | the logo's frame is complete |
+| 987 ms (stock, 45 flash reads), 617 ms (Enaga, 6) | the jump to SYSTEM's entry |
+
+Every wait with a timeout on the way is a 1000-tick (1 s) wait for a DMA completion, at 0xC70A46B0: one for the
+logo's frame (caller 0xC7096A60, 7 ms) and one per flash read of up to 65,535 bytes (caller 0xC7086AA4, 14 ms
+each). The tick is TIMER64P0 at 1 ms on CPU interrupt 14; DMA completions are EDMA3 CC0 event 8 on interrupt 5.
+Nothing is sent to the panel MCU: UART1's power module is never switched on (one read and one write of its
+PWREMU_MGMT with the module off is all that touches it).
+
+Checked against the unit: at the jump the run leaves L2CFG 0, L1PCFG 4, L1DCFG 3 and MAR 17, 128, 192-195 and 199
+set, which is what a test image read on the unit (bench M1, HW-52). The rest of what it leaves is simulated only:
+PSC0 modules 0, 1 (EDMA3) and 4 (SPI0) and PSC1 modules 3 (GPIO), 6 (DDR2) and 10 (SPI1) on beside the defaults;
+UART1 off; KICK unlocked; SUSPSRC all ones.
+
+With no SYSTEM in flash (`--erase-system`) the bootloader draws its logo, sets its flag at 0xC707444A and idles
+with the power hold on. That is the state session D0 saw on the unit with a SYSTEM that never ran (HW-24).
+
+**The local reset** (`Bootloader.hold()`, `teardown()`, `release()`; `cpu.local_reset(entry)` underneath).
+`hold()` clears LRST in PSC0 MDCTL15, which holds the CPU ([The PRUs](#the-prus-2026-12-03) has the mechanism: a PRU
+program's writes do the same); board time goes on. `release(entry)` unlocks SYSCFG,
+writes HOST1CFG, sets LRST and restarts the CPU at `entry` with its registers at reset. Everything else stays as
+it was: memory, the cache and interrupt controllers' registers, every peripheral. That the megamodule keeps its
+state through a local reset is SPRUH79C 8.2.2.2 ("only resets the DSP CPU core, not the rest of DSP subsystem"),
+and Enaga's unit sessions 7 and 8 agree (the cache stayed as Enaga had set it). `teardown()` is the sequence of Enaga's PRU experiment STEP 9.
+For it, a PSC module that enters SwRstDisable or SyncReset (module reset asserted, SPRUH79C 8.2.2) now puts its peripheral's model back to its reset
+values (EDMA3 CC0, SPI0, SPI1, MMC/SD0, McASP0 and the UARTs; **not USB0**, whose model also holds the host's
+side). HOST1CFG holds bits 31-10 of the start address (SPRUH79C 10.5.6) and the bootloader's entry is not 1 KiB-aligned, so `release()` with no
+address goes through a three-instruction stub in shared RAM.
+
+**Re-entering the bootloader** (emulated, 2026-12-02). Three things were tried: the bootloader restarted at its
+own entry while it idles with no SYSTEM, and Enaga's STEP 9 and STEP 10 (Enaga 0.4.0 of its branch
+`pru-experiment`, commit `2e04ab7`, booted by the bootloader from flash, its PRU app running, the DSP restarted
+at the app's `boot_target` with POWER held).
+
+- **The bootloader does not start from scratch.** Its start-up leaves memory outside its loaded sections as it
+  finds it, and some of its state lives there. `power_on_check` keeps a byte at 0xC7074448 (its object at
+  0xC707442C, +28) that it sets when the check passes. Found set, it returns 2 at once, and its caller
+  (0xC7089F44) then sleeps 50 ms and **1000 ms** before going on. The power-manager set-up, the GPIO direction and
+  pin-multiplexing block and the display's power-up are skipped the second time as well. So the pins, the GPIO
+  outputs and the display are used as the previous program left them, and GP4[11] is never driven low.
+- **After the teardown (STEP 9) the rest runs as at a power-on**, 1 s later: logo's frame and SYSTEM's header at
+  1057.7 ms, the frame complete at 1062.6 ms, the jump to Enaga at 1109.3 ms, and Enaga comes up. The same waits,
+  all signalled within 14 ms.
+- **Without the teardown (STEP 10) the DMA completions are never seen.** The logo's frame still reaches the
+  display at about 1.06 s (the data moves). Its wait and the first two flash waits each run their full 1000 ticks
+  and time out; at about 3.06 s the reader gives up, the flag at 0xC707444A is set and the bootloader idles with
+  the power hold on. EDMA3 is as Enaga left it: IER still has Enaga's audio channel, a completion of it is
+  pending, the bootloader's EDMA set-up clears neither and its handler does not serve it. A completion interrupt
+  is pulsed only on the change from no enabled interrupt pending to at least one (SPRUH79C 16.2.9.1.2), so none
+  comes again.
+- **In no run did the bootloader let go of GP4[11]** once it was high: not with a missing SYSTEM, not with every
+  wait timing out.
+
+The unit does something else in STEP 9 (Enaga unit session 13): the logo 7.9 s after the release, no Enaga, and
+the power hold released 10.3 s after the logo. The emulator's 1.06 s to the logo leaves about 6.8 s before it, and
+the release of the power hold, unexplained. What the run does not model and could matter: the cache (there is no
+cache model at all: stale L1P lines, the speed of code in an uncacheable region); the PLLs and clocks; the panel
+MCU; USB0's reset; the real duration of PSC transitions; DMA in flight when the DSP is held; and DDR contents
+after an hour of Enaga, where this run had 4 s.
+
+**I2C0's interrupt is not one of them (simulated, 2026-12-02).** The teardown leaves I2C0 on with ICIMR 0x30,
+ICSTR 0x430 (ICXRDY and SCD both set and enabled) and ICMDR 0x220, and the bootloader routes event 36 to
+interrupt 4 and enables it 7.5 ms after the release. The model raises event 36 when an enabled ICSTR flag
+becomes set, when ICIMR enables a flag that is already set, and again after an ICIVR read that leaves another
+enabled flag (SPRUH79C 21.2.12). None of those happens in STEP 9: the bootloader never touches I2C0, so no event
+36 arrives and interrupt 4 is never taken (interrupts taken up to the jump: 14, 1101 times, and 5, 7 times). With
+event 36 forced from the host at the moment interrupt 4 is enabled, the handler (dispatcher to `0xC7087B04`)
+runs 259 instructions and returns: it looks at two driver slots, `0xC7054140` and `0xC705C15C` (0x801C bytes
+apart), finds both null and does nothing, without reading ICIVR or writing any I2C0 register, and the boot goes
+on to the same jump at 1.11 s. The bootloader zeroes both slots itself before it enables the interrupt, on a
+re-entry too (checked by poisoning them at the release), so what Enaga leaves in that memory does not matter.
+Only a non-null slot leads on to ICIVR (codes 4, 5 and 6 are handled; read from the disassembly, not run), and
+nothing in a power-on opens one. Whether the real request is a level that could set the interrupt flag when the
+selector switches to it is not something the manual says; either way the handler's answer is the same.
+
+Tests: `tests/test_bootloader.py` (the power-on, POWER not held, no SYSTEM, both re-entries from the idle state;
+skipped without the dump) and `tests/test_board.py` (`local_reset`, HOST1CFG, the module reset, profile 2; no
+firmware needed). The Enaga runs need Enaga's build and are not part of the suite.
+
+## The PRUs (2026-12-03)
+
+The C6748's two PRU cores, their memories and control registers, as a program in them needs: they run PRUv1 code
+the DSP (or the host) loads, reach every register, shared RAM and DDR over the system bus, and can hold the DSP
+in local reset and restart it. Written for Enaga's PRU experiment (its `tests/apps/pru`), and written from SPRUH79C chapter 12
+and checked against what that app's unit sessions reported. `core/pru.h` has the model; `tests/test_pru.py` the tests.
+
+| Block | Address | |
+|---|---|---|
+| data RAM 0, data RAM 1 | 0x01C30000, 0x01C32000 | 512 bytes each |
+| PRU0 control, PRU1 control | 0x01C37000, 0x01C37800 | CONTROL, +4 STATUS, +8 WAKEUP, +0xC CYCLECNT, +0x20 to +0x2C the constants table's fields |
+| instruction RAM 0, 1 | 0x01C38000, 0x01C3C000 | 4 KiB each |
+
+- **Power:** PSC0 module 13. Off: the cores get no clock and do not run. The DSP's own accesses to the range are
+  carried out and recorded as PSC violations, as for the UARTs. A module reset (SwRstDisable or SyncReset) stops
+  both cores and resets their control registers; the RAMs keep their contents (assumed).
+- **Gaps:** anything between or past the blocks reads 0 and takes no write, counted in
+  `pru_state()["dsp_strays"]`. The unit read 0 at data RAM 0 + 0x200. The PRU interrupt controller (+0x4000) is
+  not modelled and is one of these gaps.
+- **The control block** (SPRUH79C 12.8.1.3). CONTROL: bit 0 SOFTRESET (writing 0 resets the core, its program
+  counter taking PCRESETVAL, bits 31-16; reads 1), bit 1 ENABLE, bit 3 COUNTENABLE, bit 8 SINGLESTEP, bit 15
+  RUNSTATE. HALT clears ENABLE and RUNSTATE and leaves the program counter on the HALT; ENABLE set again goes on
+  from there. STATUS is the program counter in words. SLEEPING and WAKEUP are stored and do nothing; STALLCNT
+  reads 0. +0x400 shows R0-R31 and +0x480 the constants table (the TRM's debug registers; read-only here).
+- **CYCLECNT** counts every cycle with ENABLE and COUNTENABLE set. At 0xFFFFFFFF it stops and clears
+  COUNTENABLE (the TRM; the unit read 23091 ms at 186 MHz after 32 s). A write clears it, and only while the
+  counter or the core is disabled.
+- **A core's own addresses** (SPRUH79C Table 12-31): 0x0000 its data RAM, 0x2000 the other core's, 0x7000
+  PRU0's control block, 0x7800 PRU1's. The rest below 0x10000 reads 0 and takes no write, counted in
+  `pru_state()["strays"]`. From 0x10000 up it is the system bus at that address: the TRM's table calls that
+  range reserved, but the unit's PRU reads and writes SYSCFG, the PSCs, GPIO, shared RAM and DDR there.
+- **Instructions** (SPRUH79C 12.5, 12.6): the sixteen arithmetic and logic operations on registers and their
+  byte and word parts, LDI, LMBD, JMP, JAL, the QBxx and QBBS/QBBC branches, HALT, and LBBO, SBBO, LBCO and SBCO
+  with a fixed length up to 124 bytes or one taken from R0. The constants table is the TRM's Table 12-1, with
+  CONTABBLKIDX0 and CONTABPROPTR0/1 for entries 24 to 31. Not modelled, and a fault that names the core and the
+  word if met: SCAN, SLP, and anything of the later cores. R31 reads 0 and writes to it do nothing (no pins, no
+  system events).
+- **Time:** an instruction is one PRU cycle, two CPU cycles (186 MHz; the unit's 1 s delay loop took 1000 ms). A
+  load or store adds a latency by address:
+
+  | Address | Added cycles | From |
+  |---|---|---|
+  | shared RAM | 12 | the unit: a five-instruction polling loop ran at 91 ns a turn, 17 cycles |
+  | PSC, and every register not below | 17 | the unit, a PSC register: 118 ns, 22 cycles |
+  | GPIO | 19 | the unit, IN_DATA: 127 ns, 24 cycles |
+  | DDR | 27 | the unit: 171 ns, 31.8 cycles (so the model's DDR polling is 0.6% slow) |
+  | the core's own memories and control registers | 2 | assumed |
+
+  Stores are given the load's latency (assumed), and a burst one more cycle per further word (assumed).
+- **Scheduling:** the PRUs run in steps of 64 CPU cycles, at multiples of 64. So a PRU's write reaches the board,
+  and the DSP's reaches a PRU, up to 0.17 us late, never early, and identically in every run and polling mode.
+  Between the two cores the order is exact.
+- **The system bus:** registers through the board model, with the PC 0xFFFFFFF1 (PRU0) or 0xFFFFFFF2 (PRU1) in
+  `mmio_trace()`, captures and `psc_violations()`; anything else through the mapped RAM. An access the model
+  cannot carry out stops the run with a fault naming the core and the address.
+- **A register of a module that is off:** what the chip does is not known. The model does what it does for the
+  DSP: the access is a PSC violation, and where the device model refuses (EDMA3, SPI, GPIO, MMC/SD and others
+  raise) the run stops, e.g. `PRU0: load from 0x01c01068: EDMA CC0 module is not enabled in PSC0`.
+  `cpu.pru_tolerant()` lets these through instead: the load reads 0, the store is dropped, and
+  `pru_state()["off_module_accesses"]` counts them.
+- **The DSP's local reset:** PSC0 MDCTL15 bit 8 (LRST), whoever writes it: a PRU, the DSP or the host. Cleared,
+  the CPU is held at once (no PTCMD): it executes nothing and takes no interrupt, while time, the board and the
+  PRUs go on; `state()["pc"]` shows HOST1CFG's address. Set again, the CPU restarts at HOST1CFG's address (bits
+  31-10) with its registers at reset. Nothing else changes (SPRUH79C 8.2.2.2). MDCTL15 reads 00000103 and
+  MDSTAT15 00001D03 as on the unit, and MDSTAT15's LRST bit follows. `pru_state()["dsp_held"]` tells.
+- **MDSTAT, other modules:** bit 8 now reads 0 (the unit read MDSTAT4 00000A00 in SwRstDisable; the TRM's figure
+  says 1).
+
+`cpu.pru_state(core)` gives a core's state, counters and registers. The memories are read and written at their
+addresses with `cpu.read` and `cpu.write`, a word at a time.
+
+**Checked against the unit** (Enaga 0.4.0 `2e04ab7` and its PRU app, booted by the bootloader in the emulator):
+
+| Step | Unit | Emulator |
+|---|---|---|
+| STEP 1 | `PRU1 1000MS 1`, `H1CFG 00700001`, `S15 00001D03`, `PRU WRITE OK`, `PRU OPS OK` | the same but `PRU1 1002MS 1` |
+| STEP 8 | `DRY 32010 SEEN 000`, `T 712 5325 23091`, `MD4 00000A00 00000A00`, `BT 00000000 00000000`, `MK 00000000 G3 S1` | the same but `DRY 32165` |
+| STEP 2 | the stub lights two LEDs and switches off 3 s later | the LED bytes on UART1, GP4[11] low 3.0 s after the release |
+| STEP 4 | STEP 4, 5, 6 LEDs, then off 2 s later | the same bytes, the modules off, GP4[11] low 2.0 s after |
+
+STEP 9 runs whole with `pru_tolerant()`: the teardown, the release at `boot_target`, PRU1's keeper and PRU0's
+watch, the bootloader, Enaga again and its report (`LAST 9`, `SAW 1 7`, `SAW 2 7`, `SAW 3 1064`, `SAW 4 1057`,
+`SAW 5 0`, in ms). Without `pru_tolerant()` it stops 2.3 ms after the release: the watch reads EDMA3's IPR while
+the teardown has EDMA3 CC0 in SwRstDisable, until the bootloader switches it on again 7.6 ms in.
+
 ## External exceptions (2026-11-30)
 
 A system event routed to the CPU's exception input EXCEP through the interrupt controller's exception combiner,
@@ -1416,7 +1620,7 @@ The stock and Enaga write all of these before relying on them. The remaining dif
 - Before this, only EDMA, GPIO and SPI accesses with their module off faulted, and they still do.
 
 The stock 3.2.174, through every phase of `stock_register_capture.py`, makes two kinds:
-- At boot, `fn_C1662C38` reads and writes UART1's PWREMU_MGMT (0x01D0C030) while PSC1 module 12 is still SwRstDisable, before its own PSC enable. Either the chip tolerates it or the bootloader leaves UART1 on; neither is known.
+- At boot, `fn_C1662C38` reads and writes UART1's PWREMU_MGMT (0x01D0C030) while PSC1 module 12 is still SwRstDisable, before its own PSC enable. Either the chip tolerates it or the bootloader leaves UART1 on; neither is known. (2026-12-02: BOOT 1.0.17 run here makes the same access with the module off and leaves it off at the jump, and the unit boots through both, so the chip tolerates it. Inference from a simulated run.)
 - In card-reader mode only, a DEVCTL read (0x01E00460, PC 0xC15E2000) while it cycles PSC1 module 1 through Disable to reset USB0.
 
 No USB0 access happens with the module off in any other phase.

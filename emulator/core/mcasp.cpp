@@ -11,11 +11,16 @@ bool control(uint32_t offset) {
 }
 constexpr uint64_t SLOT_CYCLES = 3875, FRAME_CYCLES = 7750;
 }
-void Mcasp::reset() {
+// The module's own reset (its PSC module in SwRstDisable or SyncReset): the registers and the serialisers. The
+// audio captured so far and the input stream are the harness's and stay.
+void Mcasp::module_reset() {
     regs = {}; tx.reset(); rx.reset(); tx_due = rx_due = UINT64_MAX;
     // SPRUH79C reset values: ACLKRCTL 0x20, AHCLKRCTL 0x8000, ACLKXCTL 0x60, AHCLKXCTL 0x8000.
     regs[0x70 / 4] = 0x20; regs[0x74 / 4] = 0x8000; regs[0xb0 / 4] = 0x60; regs[0xb4 / 4] = 0x8000;
     tx_slot = rx_slot = 0; tx_notified = rx_notified = irq = tx_failed = false;
+}
+void Mcasp::reset() {
+    module_reset();
     transmitted = received = underruns = overruns = 0; output.clear();
     input.clear(); input_position = 0; input_loop = false;
     input_words = padding_words = nonzero_input_words = 0;

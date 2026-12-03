@@ -42,6 +42,9 @@ class CPU:
             "read": (C.c_int, [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]),
             "write": (C.c_int, [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]),
             "reset": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32]),
+            "local_reset": (C.c_int, [C.c_void_p, C.c_uint32]),
+            "pru_state": (C.c_int, [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint64), C.POINTER(C.c_uint32)]),
+            "pru_tolerant": (C.c_int, [C.c_void_p, C.c_uint32]),
             "set_register": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32]),
             "get_state": (C.c_int, [C.c_void_p, C.POINTER(State)]),
             "install": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.c_uint32,
@@ -279,6 +282,40 @@ class CPU:
             self.address(return_address)
         self.checked(self.lib.c6_reset(self.handle, entry, return_address or 0, return_address is not None))
 
+    def local_reset(self, entry):
+        """Release the DSP from a local reset (PSC0 MDCTL15 LRST): the CPU restarts at `entry`, the value HOST1CFG
+        held, with its registers at their reset values. The cycle count goes on and nothing else changes: memory,
+        the cache and interrupt-controller registers and all peripherals stay as they were."""
+        self.ensure_open()
+        self.address(entry)
+        self.checked(self.lib.c6_local_reset(self.handle, entry))
+
+    def pru_tolerant(self, enabled=True):
+        """What a PRU's access to a register of a module that is off does, where the device model refuses it (EDMA,
+        SPI, GPIO and others raise for the DSP too). Off (default): the run stops with a fault naming the PRU and
+        the address. On: the load reads 0 and the store is dropped, counted in pru_state()["off_module_accesses"].
+        What the chip does there is not known; either way psc_violations() has the access."""
+        self.ensure_open()
+        self.checked(self.lib.c6_pru_tolerant(self.handle, int(bool(enabled))))
+
+    def pru_state(self, core):
+        """A PRU core (0 or 1): enabled (running), pc (in words), cycle (its CYCLE register), counting, executed
+        (instructions), strays (its loads and stores that hit nothing in its own map), bus_reads, bus_writes
+        (system-bus accesses), halts, dsp_strays (DSP accesses to the gaps of the PRU's range, both cores),
+        dsp_held (the DSP is in local reset), next_cycle, off_module_accesses (let through by pru_tolerant), and
+        registers (R0-R31)."""
+        self.ensure_open()
+        if core not in (0, 1):
+            raise ValueError("expected PRU 0 or 1")
+        fields, registers = (C.c_uint64 * 13)(), (C.c_uint32 * 32)()
+        self.checked(self.lib.c6_pru_state(self.handle, core, fields, registers))
+        names = ("enabled", "pc", "cycle", "counting", "executed", "strays", "bus_reads", "bus_writes", "halts",
+                 "dsp_strays", "dsp_held", "next_cycle", "off_module_accesses")
+        state = dict(zip(names, fields))
+        for name in ("enabled", "counting", "dsp_held"):
+            state[name] = bool(state[name])
+        return {**state, "registers": list(registers)}
+
     def set_register(self, name, value):
         self.ensure_open()
         if name not in REGISTER or type(value) is not int:
@@ -399,7 +436,7 @@ class CPU:
 
     def enable_board(self, profile=0):
         self.ensure_open()
-        if type(profile) is not int or profile not in (0, 1):
+        if type(profile) is not int or profile not in (0, 1, 2):
             raise ValueError("unknown board handoff profile")
         self.checked(self.lib.c6_enable_board_profile(self.handle, profile))
 

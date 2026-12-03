@@ -45,6 +45,73 @@ class Board(unittest.TestCase):
     def put(cpu, address, value):
         cpu.write(address, struct.pack("<I", value))
 
+    def test_local_reset_restarts_the_cpu_and_keeps_time_and_the_board(self):
+        with self.machine() as cpu:
+            self.put(cpu, 0x01800104, 0x07060524)                     # INTMUX1: megamodule state, kept
+            self.put(cpu, 0x01c20018, 24000); self.put(cpu, 0x01c20024, 5); self.put(cpu, 0x01c20020, 0x80)
+            cpu.set_register("a4", 5); cpu.set_register("ier", 0x4003); cpu.set_register("istp", 0x2000)
+            before = cpu.run(100000)
+            cpu.map(0x3000, 4096, 7)
+            cpu.install(0x3000, 0x3004, False, 0x3000, 32, (Instruction * 1)(instruction(0x3000, "b .S1 00003000")))
+            cpu.install(0x3004, 0x3008, False, 0x3000, 32, (Instruction * 1)(instruction(0x3004, "nop 5")))
+            cpu.local_reset(0x3000)
+            state = cpu.state()
+            self.assertEqual((state["pc"], state["cycles"]), (0x3000, before["cycles"]))
+            r = state["registers"]
+            self.assertEqual((r["a4"], r["ier"], r["istp"], r["csr"] & 3), (0, 1, 0, 0))   # CPU registers at reset
+            self.assertEqual(self.get(cpu, 0x01800104), 0x07060524)
+            self.assertEqual(self.get(cpu, 0x01c20020), 0x80)         # the timer still runs
+            self.put(cpu, 0x01800040, 1 << 4)                         # EVTCLR0: the timer's event flag
+            self.assertEqual(cpu.run(400000)["cycles"], before["cycles"] + 400000)   # a 1 ms period is 372000 cycles
+            self.assertEqual(self.get(cpu, 0x01800000) >> 4 & 1, 1)   # and still raises its event
+            self.assertEqual(cpu.state()["pc"] & ~31, 0x3000)        # in the new loop
+
+    def test_host1cfg_is_stored_under_the_kick_lock_and_intxclr_is_accepted(self):
+        with self.machine() as cpu:
+            self.assertEqual(self.get(cpu, 0x01c14044), 0x00700001)   # the boot ROM, as the unit reads it
+            self.put(cpu, 0x01c14038, 0)                              # locked: the write is dropped
+            self.put(cpu, 0x01c14044, 0xc0400800)
+            self.assertEqual(self.get(cpu, 0x01c14044), 0x00700001)
+            self.put(cpu, 0x01c14038, 0x83e70b13)
+            self.put(cpu, 0x01c14044, 0xc0400800)
+            self.assertEqual(self.get(cpu, 0x01c14044), 0xc0400801)   # bits 31-10; bit 0 as the unit reads it
+            self.put(cpu, 0x01800184, 1)                              # INTXCLR
+            self.assertEqual((self.get(cpu, 0x01800180), self.get(cpu, 0x01800184)), (0, 0))
+
+    def test_a_psc_module_reset_puts_the_peripheral_back_to_its_reset_values(self):
+        def move(cpu, psc, module, state):
+            self.put(cpu, psc + 0xa00 + 4 * module, state); self.put(cpu, psc + 0x120, 1)
+            cpu.run(32)
+            self.assertEqual(self.get(cpu, psc + 0x800 + 4 * module) & 63, state)
+        with self.machine() as cpu:
+            move(cpu, 0x01e27000, 10, 3)                              # SPI1 on
+            self.put(cpu, 0x01f0e000, 1); self.put(cpu, 0x01f0e004, 3); self.put(cpu, 0x01f0e050, 0x00010208)
+            self.assertEqual(self.get(cpu, 0x01f0e050), 0x00010208)
+            move(cpu, 0x01e27000, 10, 2)                              # Disable: the clock stops, nothing is reset
+            move(cpu, 0x01e27000, 10, 3)
+            self.assertEqual(self.get(cpu, 0x01f0e050), 0x00010208)
+            move(cpu, 0x01e27000, 10, 0)                              # SwRstDisable: the module is reset
+            move(cpu, 0x01e27000, 10, 3)
+            self.assertEqual((self.get(cpu, 0x01f0e000), self.get(cpu, 0x01f0e004), self.get(cpu, 0x01f0e050)), (0, 0, 0))
+            move(cpu, 0x01c10000, 0, 3)                               # EDMA3 CC0
+            self.put(cpu, 0x01c00348, 0xffffffff); self.put(cpu, 0x01c01060, 0x00040000)   # DRAE1, IESR
+            self.assertEqual((self.get(cpu, 0x01c00348), self.get(cpu, 0x01c01050)), (0xffffffff, 0x00040000))
+            move(cpu, 0x01c10000, 0, 1)                               # SyncReset resets too
+            move(cpu, 0x01c10000, 0, 3)
+            self.assertEqual((self.get(cpu, 0x01c00348), self.get(cpu, 0x01c01050)), (0, 0))
+
+    def test_power_on_profile(self):
+        cpu = CPU(self.work, decode=False)
+        with cpu:
+            cpu.enable_board(profile=2)
+            self.assertEqual([self.get(cpu, 0x01840000 + off) & 7 for off in (0, 0x20, 0x40)], [0, 7, 7])   # L2CFG, L1PCFG, L1DCFG
+            self.assertEqual([self.get(cpu, 0x01848000 + 4 * n) for n in (128, 192, 199)], [0, 0, 0])       # MAR
+            self.assertEqual((self.get(cpu, 0x01c14038), self.get(cpu, 0x01c1403c)), (0, 0))                 # KICK locked
+            states = {(row["psc"], row["module"]): row["state"] for row in cpu.psc_modules()}
+            self.assertEqual((states[0, 4], states[1, 6], states[1, 3], states[0, 0]),
+                             ("Enable", "Enable", "SwRstDisable", "SwRstDisable"))                           # SPI0, DDR2; GPIO, EDMA off
+            self.assertEqual(cpu.gpio_trace()[0], [])                                                        # GP4[11] not driven
+
     def test_interrupt_mux_event_latches_masks_and_clear(self):
         with self.machine() as cpu:
             self.assertEqual(self.get(cpu, 0x01800104), 0x07060504)
@@ -183,11 +250,11 @@ class Board(unittest.TestCase):
                 self.assertEqual(self.get(cpu, base + 0x128), 1)
                 cpu.run(1)
                 self.assertEqual(self.get(cpu, base + 0x128), 0)
-                self.assertEqual(self.get(cpu, base + 0x80c), 0x1f03)
+                self.assertEqual(self.get(cpu, base + 0x80c), 0x1e03)   # LRST reads 0 outside the DSP's module
                 self.put(cpu, base + 0xa0c, 2)
                 self.put(cpu, base + 0x120, 1)
                 cpu.run(16)
-                self.assertEqual(self.get(cpu, base + 0x80c), 0xf02)
+                self.assertEqual(self.get(cpu, base + 0x80c), 0xe02)
 
     def enable_module(self, cpu, base, module):
         self.put(cpu, base + 0xa00 + module * 4, 3)
@@ -830,7 +897,7 @@ class Board(unittest.TestCase):
                 cpu.board_eager_polling(eager)
                 base = self.configure_mmcsd(cpu)
                 self.put(cpu, base + 0x30, 0)
-                self.put(cpu, 0x01c10a14, 0)
+                self.put(cpu, 0x01c10a14, 2)   # Disable: the clock stops, the module is not reset
                 self.put(cpu, 0x01c10120, 1)
                 cpu.run(16)
                 cpu.run(1000)
@@ -930,7 +997,7 @@ class Board(unittest.TestCase):
             self.assertEqual(self.get(cpu, base + 8), 0x200)
             self.assertTrue(self.get(cpu, base + 12) & 2)
             self.put(cpu, base + 4, 0x300)  # DIV4 -> 8 DSP cycles per bit
-            self.put(cpu, 0x01c10a14, 0)
+            self.put(cpu, 0x01c10a14, 2)   # Disable: the clock stops, the module is not reset
             self.put(cpu, 0x01c10120, 1)
             cpu.run(16)
             # 16 cycles elapsed before the PSC transition; finish those clocks later.
