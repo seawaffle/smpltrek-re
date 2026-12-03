@@ -40,6 +40,29 @@ RTTI names the bootloader-only classes: `BootLoader`, `BootDelegate`, `UpdateMod
 `Foundation::SystemUpdater`, `RomHandler`, `RomHandlerMCU`, `CatMetaData::ROMSection` and
 `SystemVerify`.
 
+## The bootloader run in the emulator (simulated, 2026-12-02)
+
+`emulator/bootloader.py` runs these sections from the AIS stream's entry, from an assumed power-on state, with the
+dump as the flash (`emulator/README.md`, "Running the bootloader", has the assumptions and the full timeline). One
+thing in it is checked against the unit: the cache registers and MAR bits the run leaves at the jump are the ones
+bench M1 read (HW-52). Everything else in this section is **simulated**:
+
+- **`power_on_check` (0xC708F92C)** sleeps 50 ms and looks at POWER, ten times: 0.5 s. POWER not held: it returns 0
+  at once and the bootloader does nothing more. Passed: it returns 1, drives the power hold GP4[11] high and sets
+  a byte at 0xC7074448 (its object 0xC707442C, +28). With that byte already set it returns 2 at once, and the
+  caller (slot 3, 0xC7089F44) then sleeps 1000 ms. The byte is outside the loaded sections and the start-up does
+  not clear it, so a bootloader entered a second time without a power cycle takes that path; it also skips its
+  power-manager, GPIO and display power-up set-up.
+- **The logo** is drawn right after the check: its frame goes out by DMA on SPI1 at the same moment the SYSTEM
+  reader starts (0.565 s after the bootloader's entry; the frame is complete 7 ms later).
+- **Timed waits.** All are 1000-tick waits for a DMA completion (0xC70A46B0): one for the logo's frame (caller
+  0xC7096A60), one per flash read (0xC7086AA4). A flash wait that times out twice ends the reader: failure path.
+- **The failure path** ("Failure" below), run with an erased SYSTEM area: the logo is drawn, the flag at
+  0xC707444A is set, and the bootloader idles with the power hold on. This is what session D0 saw.
+- **The panel MCU** is not addressed on the way to SYSTEM: UART1's power module stays off.
+- **State at the jump:** PSC0 modules 0, 1 (EDMA3) and 4 (SPI0), PSC1 modules 3 (GPIO), 6 (DDR2) and 10 (SPI1) on
+  beside the defaults, UART1 off, SYSCFG unlocked.
+
 ## Power-on decision (static)
 
 `BootDelegate` slot 3 (0xC7089F44) runs `power_on_check`, then tests bit 27 of the switch word at
@@ -327,7 +350,8 @@ recomputation for BOOT, PRESET and SYSTEM, and the 0x93 query for the MCU.
 
 ## Open items
 
-- What the unit shows after a failed normal boot (flag 0xC707444A set, no jump). Observing it needs a marker-less
+- What the unit shows after a failed normal boot (flag 0xC707444A set, no jump). Simulated 2026-12-02: the logo, and
+  the unit stays on ("The bootloader run in the emulator" above). Observing it on the unit needs a marker-less
   SYSTEM, i.e. a deliberately failed update, which leaves the unit without a SYSTEM until a good file is written
   again; not done for this alone.
 - The two MCU begin and end command bytes, and which request yields which version line. Not followed further: they
