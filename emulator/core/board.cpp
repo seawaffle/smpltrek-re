@@ -840,7 +840,7 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
         if (group(off, 0x80) || group(off, 0xc0) || (0x104 <= off && off <= 0x10c && !(off & 3))) {
             uint32_t previous = registers[address];
             registers[address] = off >= 0x104 ? value & 0x7f7f7f7f : value;
-            if (!reserved_writes.empty()) {
+            if (reserved_low_writes && !reserved_writes.empty()) {
                 try { reserved_guard(); }
                 catch (...) { registers[address] = previous; throw; }
             }

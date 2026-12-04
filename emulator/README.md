@@ -670,6 +670,12 @@ three runs, with no exception and no event flag.
   session: `STW`, `STH` and `STB` at `0x0`, `0x10` and `0x200` store nothing and set no exception or
   event flag, so the event flags can now be read after such a store. The option's other guards
   (exception masks, event routing) are unchanged.
+- **Ending either policy mid-run (2026-12-04).** `cpu.reserved_low_writes(False)` and
+  `cpu.reserved_low_reads(False)` now work at any time, for a run that goes on to another firmware on the same
+  machine (stock, then a local reset, then the bootloader and Enaga). From then on a low store or read stops the
+  run as it does by default, and the guard on the exception masks and event routing no longer applies; the
+  record of what was discarded is kept. Neither can be switched on again on that machine. This says nothing
+  about the chip: the host is stating that the firmware that needed the policy has ended.
 
 An independent review of these changes (2026-11-17) found one real fault, since fixed: a compiled
 block that left a packet holding both a low read and a RAM load had already recorded that packet's
