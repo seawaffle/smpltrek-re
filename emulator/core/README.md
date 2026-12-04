@@ -146,6 +146,9 @@ fault. Missing instructions and unmapped MMIO stop with the PC, instruction and 
   CSR and IER, `DINT`, `RINT` and `ROTL`. `c6_micro(machine, 0)` turns the lean path off, so that
   the two can be compared. Wholly ordinary RAM pages are reached through direct tables;
   device, partial and unmapped pages keep the checked path. Delayed results use a ring by due cycle.
+- `c6_cache_model` turns on a model of the megamodule's L1D and L2 data caches that only counts
+  (`cache.h`): misses by fetch packet address, read with `c6_cache_model_stats`. It charges no cycle
+  and changes no guest state; compiled blocks and the fast-forward are off while it is on.
 - `c6_stop_at` ends a run with `C6_STOPPED` at the *n*-th entry to a CPU interrupt or the *n*-th completion
   of an EDMA3_0 channel (a transfer taking its CCNT to 0), so a host can act on a chosen audio block
   whatever the firmware. It is one-shot, and the recurrence fast-forward is off while one is set.

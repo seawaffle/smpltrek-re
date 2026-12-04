@@ -851,12 +851,13 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
         throw unknown(address);
     }
     off = address - CACHE;
-    if (off == 0 || off == 0x20 || off == 0x40) { registers[address] = (value & 7) | (off ? 0 : 0x01010000); return; }
-    if (off == 0x24 || off == 0x44) { registers[address] = (value & 1) | ((registers[address] & 1) << 16); return; }
-    if (cache_base(off)) { registers[address] = value & ~3u; return; }
-    if (cache_base(off - 4) || cache_command(off)) return;
-    if (0x8000 <= off && off < 0x8400 && !(off & 3)) { registers[address] = value & 9; return; }
-    throw unknown(address);
+    if (off == 0 || off == 0x20 || off == 0x40) registers[address] = (value & 7) | (off ? 0 : 0x01010000);
+    else if (off == 0x24 || off == 0x44) registers[address] = (value & 1) | ((registers[address] & 1) << 16);
+    else if (cache_base(off)) registers[address] = value & ~3u;
+    else if (cache_base(off - 4) || cache_command(off)) {}
+    else if (0x8000 <= off && off < 0x8400 && !(off & 3)) registers[address] = value & 9;
+    else throw unknown(address);
+    if (cache_written) cache_written(off, value);
 }
 // The PSC module that gates a peripheral's address (SPRUH79C Tables 8-1, 8-2), as (psc << 8 | module), or -1 for a
 // peripheral with no module (I2C0, Timer64P0-P3, SYSCFG, the PSCs, the interrupt and cache controllers).

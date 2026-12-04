@@ -219,6 +219,9 @@ public:
     bool pru_busy = false;
     bool pru_tolerant = false;                   // see enable(): PRU accesses to modules that are off
     uint64_t pru_refused = 0;
+    // A write to the megamodule's cache controller at this offset from 0x01840000, after the registers took it.
+    std::function<void(uint32_t, uint32_t)> cache_written;
+    uint32_t cache_register(uint32_t offset) const { auto found = registers.find(0x01840000 + offset); return found == registers.end() ? 0 : found->second; }
     std::function<uint32_t(uint32_t, uint32_t)> bus_load;            // RAM outside the board, for the PRUs
     std::function<void(uint32_t, uint32_t, uint32_t)> bus_store;
     // The DSP's local reset (PSC0 MDCTL15 LRST, SPRUH79C 8.2.2.2), whoever writes it: the DSP itself, a PRU or

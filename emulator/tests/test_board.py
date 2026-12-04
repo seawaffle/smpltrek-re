@@ -1531,6 +1531,89 @@ class Board(unittest.TestCase):
             self.assertEqual(cpu.read(0x5000, 16), struct.pack("<4I", 10, 20, 30, 40))
             self.assertEqual(cpu.run_until(50, edma=2)["status"], "budget")
 
+    def test_cache_model_counts_l1d_and_l2_misses_and_changes_nothing(self):
+        # SPRUFK5A: L1D two ways of 64-byte lines, read-allocate only; L2 four ways of 128-byte lines, allocating on
+        # loads and stores; least recently used replaced. 32 KiB of L1D: lines 16 KiB apart share a set.
+        BASE = 0xc0000000
+        load = lambda offset: [f"ldw .D2T1 *+b14({offset}),a5", "nop 4"]
+        store = lambda offset: [f"stw .D2T1 a5,*+b14({offset})"]
+        steps = [
+            (load(0), dict(loads=1, l1d_load_misses=1, l2_load_misses=1)),
+            (load(4), dict(loads=1)),                                           # the same L1D line
+            (load(64), dict(loads=1, l1d_load_misses=1)),                       # the next L1D line, the same L2 line
+            (store(256), dict(stores=1, l1d_store_misses=1, l2_store_misses=1)),
+            (load(256), dict(loads=1, l1d_load_misses=1)),                      # the store allocated in L2 only
+            (store(260), dict(stores=1)),
+            (load(16384) + load(32768), dict(loads=2, l1d_load_misses=2, l2_load_misses=2)),
+            (load(0), dict(loads=1, l1d_load_misses=1)),                        # replaced in L1D, still in L2
+        ]
+        def run(model):
+            program = [text for texts, _ in steps for text in texts]
+            with self.machine(program) as cpu:
+                cpu.map(BASE, 1 << 16, 3)
+                self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840040, 4); self.put(cpu, 0x01848300, 1)
+                cpu.set_register("b14", BASE)
+                if not model:
+                    cpu.run(10000)
+                    return cpu.state(), None
+                cpu.cache_model()
+                stats = cpu.cache_model_stats()
+                self.assertEqual((stats["l1d_bytes"], stats["l2_bytes"], stats["rows"]), (32768, 262144, []))
+                cpu.run(10000)
+                return cpu.state(), cpu.cache_model_stats()
+        plain, _ = run(False)
+        state, stats = run(True)
+        self.assertEqual(state, plain)
+        self.assertEqual(state["status"], "returned")
+        rows = {row["pc"]: row for row in stats["rows"]}
+        pc = 0x1000
+        for texts, expected in steps:
+            found = dict.fromkeys(CPU.CACHE_COUNTS, 0)
+            for text in texts:
+                for name in CPU.CACHE_COUNTS: found[name] += rows.get(pc, {}).get(name, 0)
+                pc += 4
+            with self.subTest(texts=texts):
+                self.assertEqual({name: value for name, value in found.items() if value}, expected)
+
+    def test_cache_model_follows_the_guests_cache_registers(self):
+        BASE = 0xc0000000
+        program = ["ldw .D2T1 *+b14(0),a5", "nop 4", "b .S1 00001000", "nop 5"]
+        with self.machine() as cpu:
+            for index, text in enumerate(program):
+                address = 0x1000 + index * 4
+                cpu.install(address, address + 4, False, address & ~31, 32, (Instruction * 1)(instruction(address, text)))
+            cpu.map(BASE, 1 << 16, 3)
+            self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840040, 4); self.put(cpu, 0x01848300, 1)
+            cpu.set_register("b14", BASE)
+            cpu.cache_model()
+            def lap():
+                before = cpu.cache_model_stats()["total"]
+                cpu.run(11)
+                after = cpu.cache_model_stats()["total"]
+                return {name: after[name] - before[name] for name in CPU.CACHE_COUNTS if after[name] != before[name]}
+            self.assertEqual(lap(), dict(loads=1, l1d_load_misses=1, l2_load_misses=1))
+            self.assertEqual(lap(), dict(loads=1))
+            self.put(cpu, 0x01844048, BASE); self.put(cpu, 0x0184404c, 1)       # L1DIBAR, L1DIWC: one word
+            self.assertEqual(lap(), dict(loads=1, l1d_load_misses=1))
+            self.put(cpu, 0x01844010, BASE); self.put(cpu, 0x01844014, 1)       # L2WIBAR, L2WIWC: L1D as well
+            self.assertEqual(lap(), dict(loads=1, l1d_load_misses=1, l2_load_misses=1))
+            self.put(cpu, 0x01844040, BASE); self.put(cpu, 0x01844044, 1)       # L1DWBAR, L1DWWC: stays valid
+            self.assertEqual(lap(), dict(loads=1))
+            self.put(cpu, 0x01845008, 1)                                        # L2INV
+            self.assertEqual(lap(), dict(loads=1, l1d_load_misses=1, l2_load_misses=1))
+            self.put(cpu, 0x01840040, 1)                                        # L1DCFG: 4 KiB, and emptied
+            self.assertEqual(cpu.cache_model_stats()["l1d_bytes"], 4096)
+            self.assertEqual(lap(), dict(loads=1, l1d_load_misses=1))
+            self.put(cpu, 0x01840000, 0)                                        # L2 all RAM: every L1D miss goes outside
+            self.put(cpu, 0x01845048, 1)                                        # L1DINV
+            self.assertEqual(lap(), dict(loads=1, l1d_load_misses=1, l2_load_misses=1))
+            self.put(cpu, 0x01848300, 0)                                        # MAR192: not cacheable
+            self.assertEqual(lap(), dict(loads=1, uncached=1))
+            cpu.cache_model(False)
+            total = cpu.cache_model_stats()["total"]
+            cpu.run(110)
+            self.assertEqual(cpu.cache_model_stats()["total"], total)
+
     def test_panel_stream_sends_every_channel_in_the_units_order_at_the_measured_rate(self):
         # M1 bench D1, D2: 4192-4196 messages a second whether or not a pad is touched, 262 a second on one
         # channel. M2 P1: the channels come in the order 0 4 3 7 B D A E F 2 1 5 9 6 8 C. Even spacing and the
