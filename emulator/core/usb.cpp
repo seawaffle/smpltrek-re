@@ -747,6 +747,13 @@ uint32_t *Usb::setup_register(uint32_t offset, uint32_t &writable, bool &readabl
     }
     if (offset == 0x2000) { writable = 0x800000ff; return &scheduler; }
     if (offset >= 0x2800 && offset < 0x2900) { readable = false; writable = 0x8f8f8f8f; return &schedule[(offset - 0x2800) / 4]; }
+    // The CPPI interrupt distributor's status 0 and its clear register: not in SPRUH79C, but TI's own driver reads
+    // one and writes the other on every USB interrupt in DMA mode (StarterWare 1.20.04.01 cppi41dma.c,
+    // CPDMA_INTD_0_REGISTER 0x3200 and CPDMA_CLEAR_INTD_0_STATUS 0x3280: queue starvation flags). With no DMA
+    // traffic modelled nothing can starve and no queue can have a packet pending, so the status and QMGR's PEND0
+    // and PEND1 (33.4.84, 33.4.85) read 0. A guest that turns an endpoint's DMA requests on still stops (write_endpoint).
+    if (offset == 0x3200 || offset == 0x4090 || offset == 0x4094) { writable = 0; return &never_pending; }
+    if (offset == 0x3280) { readable = false; writable = 0; return &never_pending; }
     if (offset == 0x4080 || offset == 0x4088) { writable = 0xffffffff; return &link_base[(offset - 0x4080) / 8]; }
     if (offset == 0x4084) { writable = 0x3fff; return &link_size; }
     if (offset >= 0x5000 && offset < 0x5100 && (offset & 0xf) < 8) {
@@ -868,6 +875,7 @@ void Usb::write(uint32_t offset, uint32_t value, uint32_t size, uint64_t cycle) 
     advance(cycle);
     if (uint32_t writable = 0; size == 4 && !(offset & 3))
         if (bool readable = false; uint32_t *held = setup_register(offset, writable, readable)) {
+            if (held == &never_pending && readable) throw unsupported(offset); // status registers: read-only here
             // A channel teardown needs the DMA to return a teardown descriptor: no traffic model.
             if (offset >= 0x1800 && offset < 0x1880 && (offset & 0x17) == 0 && (value & 0x40000000))
                 throw std::runtime_error("USB0 CPPI channel teardown is unsupported");

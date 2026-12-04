@@ -255,10 +255,21 @@ class UsbDisconnected(unittest.TestCase):
             for offset in (0x1800, 0x1828):
                 with self.assertRaisesRegex(ValueError, "teardown"):
                     self.put(cpu, BASE + offset, 0xc0000000)
-            # Still outside the model: AUTOREQ, TEARDOWN, the DMA and queue-manager revision/teardown/pending
+            # Still outside the model: AUTOREQ, TEARDOWN, the DMA and queue-manager revision and teardown
             # registers, the gaps inside a channel block, every queue register, and partial-width accesses.
-            for offset in (0x14, 0x1c, 0x60, 0x1000, 0x1004, 0x1804, 0x1814, 0x1880, 0x2004, 0x2900, 0x4000, 0x4090,
-                           0x5008, 0x5100, 0x600c, 0x6800):
+            # What TI's DMA driver reads on every USB interrupt (StarterWare cppi41dma.c): the interrupt distributor's
+            # starvation status at 0x3200 (not in SPRUH79C) and QMGR's PEND0 and PEND1. With no DMA traffic they
+            # read 0; the status is cleared by a write of 3 to 0x3280, which has no read value.
+            for offset in (0x3200, 0x4090, 0x4094):
+                with self.subTest(offset=hex(offset)):
+                    self.assertEqual(self.get(cpu, BASE + offset), 0)
+                    with self.assertRaisesRegex(ValueError, "unimplemented USB0"):
+                        self.put(cpu, BASE + offset, 0)
+            self.put(cpu, BASE + 0x3280, 3)
+            with self.assertRaisesRegex(ValueError, "unimplemented USB0"):
+                self.get(cpu, BASE + 0x3280)
+            for offset in (0x14, 0x1c, 0x60, 0x1000, 0x1004, 0x1804, 0x1814, 0x1880, 0x2004, 0x2900, 0x3204, 0x3284, 0x4000,
+                           0x4098, 0x5008, 0x5100, 0x600c, 0x6800):
                 with self.subTest(offset=hex(offset)):
                     with self.assertRaisesRegex(ValueError, "unimplemented USB0"):
                         self.get(cpu, BASE + offset)

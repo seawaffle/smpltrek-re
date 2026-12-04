@@ -334,8 +334,14 @@ RNDIS size (`0x50`), transmit and receive channel configuration (`0x1800`-`0x187
 control and table (`0x2000`, `0x2800`-`0x28FC`), the queue manager's linking RAM (`0x4080`-`0x4088`)
 and a descriptor memory region (`0x5000`, `0x5004`). `core/usb.cpp` now holds these registers with
 the field masks of SPRUH79C section 33.4; registers whose fields are write-only accept writes and
-fault on reads, a channel teardown faults, and queues, revision and pending registers stay
-unimplemented. DMA traffic is not modelled (also not with the host of 2026-11-20), so nothing is transferred that way. `tests/test_usb.py` covers this.
+fault on reads, a channel teardown faults, and queues and revision registers stay
+unimplemented. Since 2026-12-04 three status registers read 0, which is what they hold with no DMA traffic:
+QMGR's PEND0 and PEND1, and the interrupt distributor's starvation status at `0x3200`, which SPRUH79C does not
+list but TI's own driver reads on every USB interrupt in DMA mode (StarterWare 1.20.04.01 `cppi41dma.c`,
+`CppiDmaGetINTD0Status`; cleared by a write of 3 to `0x3280`). CyDrums, which starts in card-reader mode with a
+blank card, therefore survives a cable going in and enumerates as a mass-storage device (`2fd7:0009`, bulk
+endpoints `0x81` and `0x02`, 512 bytes); it stops at its first command, when the firmware pushes a descriptor to
+a queue (`0x01E0610C`). DMA traffic is not modelled (also not with the host of 2026-11-20), so nothing is transferred that way. `tests/test_usb.py` covers this.
 
 The stock firmware does not reach that set-up under the repository's policy: it first writes zero
 to the reserved offset `0x01E00808` (PC `0xc15e2264`), which still faults. In a study copy of the

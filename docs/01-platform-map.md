@@ -1682,8 +1682,11 @@ and (3.2.174) low:
   through Disable (`emulator/README.md`, "Backlog").
 - So a firmware that starts USB0 at boot does what stock does. Whether the chip offers a cable signal with the
   module off (CFGCHIP2's USB0VBUSSENSE, say) is not known and stock does not use one.
-- Open: both CyDrums runs stop after the cable goes in, at a read of `0x01E03200` that the USB model does not hold
-  (PC `0xC2534C0C` in 1.1.84, `0xC25AD46C` in 2.0.97). Not looked into.
+- CyDrums starts in card-reader mode with a blank card (it programs the USB DMA at 3.8 s), so with a cable in it
+  enumerates as a mass-storage device (`2fd7:0009`). On every USB interrupt its DMA driver reads the interrupt
+  distributor's starvation status at `0x01E03200` (`CppiDmaGetINTD0Status` at `0xC2534BE8` in 1.1.84, StarterWare's
+  `cppi41dma.c`), a register SPRUH79C does not list. The emulator used to stop there and now reads it as 0; the
+  run stops at the first mass-storage command, since USB DMA traffic is not modelled.
 
 Origin. The interrupt path is TI StarterWare 1.20.04.01 usblib: `USB0DeviceIntHandler` has the body of
 `usblib/device/usbdhandler.c` (C6748 branch: INTR_SRC 0x01E00020, clear 0x01E00028, IntEventClear(19),
