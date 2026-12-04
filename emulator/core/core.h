@@ -314,6 +314,9 @@ int c6_audio_input(void *machine, const uint8_t *data, uint32_t size, uint32_t l
 int c6_audio_input_stats(void *machine, uint64_t *fields);
 /* Private SDSC backing, power-of-two 2..64 MiB. Insert before execution; GP4[0] becomes low. */
 int c6_sd_load(void *machine, const uint8_t *data, uint32_t size);
+/* On by default: a data transfer clocked faster than the card's mode allows (25 MHz, or 50 MHz once CMD6 has
+   switched it to high speed) stops the run. Off, for tests that count cycles at the fastest divider. */
+int c6_sd_clock_limit(void *machine, uint32_t enabled);
 int c6_sd_read(void *machine, uint32_t offset, uint8_t *data, uint32_t size);
 /* fields[7]: bytes, state, bus width, commands, card read/write bytes, trace length. */
 int c6_sd_stats(void *machine, uint64_t *fields);

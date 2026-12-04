@@ -99,7 +99,7 @@ Not modelled, or modelled from assumption:
   headphones check in M1 (even words = left, HW-61), and key bounce, ghosting and settling;
 - the panel MCU beyond its analogue report stream: no `A1` version reply, no jitter or bursts, an
   untouched pad reads 0 (0 to 4 on the unit);
-- SD erase, high speed, SDIO and hot-plug; NOR program/erase timing and the part number; USB
+- SD erase, SDIO and hot-plug; NOR program/erase timing and the part number; USB
   DMA traffic, high speed and host mode; DMA accesses to reserved memory; cache timing (misses can be counted, not charged:
   [Data cache model](#data-cache-model-2026-12-04));
 - the places where the model continues with an unmeasured value, listed in
@@ -201,10 +201,15 @@ folder; `--long-names` writes VFAT long names (ASCII only), which the default 8.
 `--export-card` saves the private state beside the report. The controller supports identification,
 synthetic CID/CSD, byte-addressed single/multiblock reads/writes and a clocked 64-byte FIFO with PIO
 or EDMA service; MMCST0 clears every read status flag on read, as TI specifies. EDMA channels 16/17
-handle reads/writes, including short final transfers; CMD6 negotiation advertises default speed.
+handle reads/writes, including short final transfers. Since 2026-12-04 the card has high-speed mode (SD
+Physical Layer 2.00, 4.3.10): CMD6 reports it, a CMD6 switch with function 1 of group 1 selects it, the CSD's
+TRAN_SPEED then reads `0x5A`, and CMD0 returns the card to default speed. A data transfer clocked faster than
+the mode allows (25 MHz, or 50 MHz in high speed) stops the run; the memory clock is 186 MHz / (2 x (CLKRT + 1)),
+so CLKRT 3 (23.25 MHz) is the fastest at default speed and CLKRT 1 (46.5 MHz) in high speed.
+`cpu.sd_clock_limit(False)` turns the check off; `cpu.sd_state()["high_speed"]` says which mode the card is in.
 The card answers CMD55 only with RCA 0 before CMD3 (idle, ready and ident, so after every CMD0) and
 only with its published RCA (1) after; any other address gets no response, a command timeout.
-Erase, high speed, SDIO and hot-plug are not modelled. The empty socket is the default.
+Erase, SDIO and hot-plug are not modelled. The empty socket is the default.
 
 **Audio output.** Both `stock.py` and `custom.py` export `audio.wav` alongside `audio.pcm32`. The WAV
 holds the captured signed 32-bit words at 48 kHz; its two channels are McASP slots 0 and 1.
@@ -1652,7 +1657,19 @@ No USB0 access happens with the module off in any other phase.
   time the timer runs out: Table 30-11 says the data-ready interrupt "is asserted again".
 - Who it changes: a firmware with a trigger level above 1, at the tail of a burst. Stock and Enaga use a
   level of 1 and drain the FIFO in their handlers, so their runs are unchanged (the full suite passes).
-- The UART's DMA events (30.2.9) are still not modelled.
+
+**EDMA events (2026-12-04).** From SPRUH79C 30.2.9 and the data sheet's event table (SPRS590G Table 6-12:
+UART0 8 and 9, UART1 12 and 13, UART2 30 and 31), in the FIFO mode with FCR's DMAMODE1 set:
+
+- **Receive:** an event when the receiver FIFO's level reaches the trigger level, and when the receiver times
+  out. It does not depend on IER.
+- **Transmit:** an event when the last byte leaves the transmitter FIFO for the shift register, and when UTRST
+  takes the transmitter out of reset.
+- A PaRAM set whose source stays at RBR (SRCBIDX 0) drains the FIFO a byte an event at trigger level 1.
+  `tests/test_board.py` receives the panel MCU's stream that way into a ring of two linked sets, with the
+  UART's interrupt off, and loses nothing.
+- Not modelled: the manual's "not asserted if the data at the top of the receiver FIFO is erroneous" (the model
+  has no per-character errors).
 
 **Stopping at an event.** `cpu.run_until(cycles, interrupt=n)` runs to the next entry to CPU interrupt *n*,
 and `cpu.run_until(cycles, edma=c)` to the next completion of EDMA3_0 channel *c* (a transfer that takes the
@@ -1712,6 +1729,26 @@ STRATA's own figures for that function are 8.48 and 0.53 (its replay of the one 
 host engine under cachegrind). The next functions here are its long delay (0.47) and classic reverb (0.43).
 The peak audio load was the same in both runs (144,062 and 144,064 cycles), as it must be with no cost charged.
 
+## McASP0 audio FIFO (2026-12-04)
+
+No stock firmware touches it (`docs/19-unused-chip-features.md`); this is for firmware that wants slack between
+the serialisers and its DMA. From SPRUH79C 23.0.21.3.4 and 23.1.44 to 23.1.48, nothing measured on a unit.
+
+- **Registers:** AFIFOREV `0x01D01000` (`0x44311100`), WFIFOCTL `0x1010`, WFIFOSTS `0x1014`, RFIFOCTL `0x1018`,
+  RFIFOSTS `0x101C`. The control registers reset to `0x1004`. Each FIFO holds 64 words.
+- **Write FIFO enabled (WENA):** words written to the data port (`0x01D02000`) go into the FIFO, and the FIFO
+  feeds the transmit serialiser a word each time the McASP asks. A word written to a full FIFO is discarded.
+- **Read FIFO enabled (RENA):** each received word goes into the FIFO, and the data port reads from it.
+- **Event pacing:** the write FIFO raises the transmit EDMA event when it has room for WNUMEVT words, and again
+  only after that many have been written; the read FIFO raises the receive event when it holds RNUMEVT words,
+  and again only after that many have been read. So an empty write FIFO asks at once and keeps asking until it
+  is full.
+- With a FIFO disabled the McASP's own request goes straight to the EDMA, as before. Disabling flushes.
+- **Limit:** this board profile has one transmit and one receive serialiser, so WNUMDMA and RNUMDMA must be 1;
+  enabling a FIFO with another value stops the run.
+- `tests/test_board.py` plays and records 32 words at 8 words an event through both FIFOs and gets the same
+  words at the same cycles as with one word an event and no FIFO.
+
 ## Megamodule power-down at IDLE (2026-12-04)
 
 No stock firmware writes PDCCMD (`docs/19-unused-chip-features.md`); this is for firmware that wants the
@@ -1769,6 +1806,7 @@ differently. Each needs the unit to settle.
 | An EXCEP edge is latched in `EFR.EXF` while `XEN` or `NMIE` is clear, and taken when they are set | SPRUFE8B 6.3.2 lists the flag and the enables as separate conditions; not stated outright ([External exceptions](#external-exceptions-2026-11-30)) | firmware that routes an event to EXCEP (Enaga) |
 | At or above the trigger level a UART's receiver time-out raises its event again, and IIR reads data-ready | SPRUH79C Table 30-11: "the interrupt is asserted again"; how that reaches the interrupt controller is not stated ([UART receiver time-out](#uart-receiver-time-out-and-stopping-at-an-event-2026-12-04)) | a firmware that leaves the FIFO at its trigger level for four character times; none seen |
 | After a megamodule power-down (`IDLE` with MEGPD set) TSCL goes on counting from where it stopped, with no write to TSCL needed, and the interrupt that wakes it is taken with the usual delay | SPRUFE8B 2.9.14.3 says counting is disabled while the CPU is fully powered down, not what the count is afterwards; SPRUFK5A 9.2.5 gives no wake-up time ([Megamodule power-down](#megamodule-power-down-at-idle-2026-12-04)) | a firmware that sets MEGPD: its TSCL after a sleep, and its interrupt latency out of one |
+| A UART raises EDMA events only with FCR's DMAMODE1 set, and a receive event only when the FIFO's level rises to the trigger level (not again while it stays at or above it) | SPRUH79C 30.2.9 says "every time the trigger level is reached" and 30.3.5 says always to write DMAMODE1 = 1; what the chip does with it clear is not stated. Stock writes it 0 and uses interrupts | a firmware that takes UART data by EDMA with DMAMODE1 clear, or whose transfer leaves bytes in the FIFO |
 | A period written to a running timer applies at once | the unit kept its period through 4,096 writes (M3 N4); when it takes one up is not known | none of the stock images in the stock checks; the diagnostic image's N4 |
 | The delay from an interrupt's request to its handler follows the core's own rule | on the unit it varies with the loop position by up to five cycles in another pattern (M3 N3: a repeat of six where the core gives five); period and loop length agree | code that depends on the exact cycle of an interrupt |
 | `EVTFLAG0`-`3` hold only events the models raise | the unit showed `0000011B`, `21000010`, `00000000`, `94000001` under the diagnostic image, here `0`, `00000010`, `0`, `0`; which are left by the boot loader is not known | code that polls event flags |

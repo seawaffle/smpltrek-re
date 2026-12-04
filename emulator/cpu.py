@@ -946,11 +946,18 @@ class CPU:
             raise ValueError("SDSC backing must be a power-of-two size from 2 MiB to 1 GiB")
         self.checked(self.lib.c6_sd_load(self.handle, C.create_string_buffer(data), len(data)))
 
+    def sd_clock_limit(self, enabled=True):
+        """Stop the run at a data transfer clocked faster than the card's mode allows: 25 MHz, or 50 MHz once CMD6
+        has switched it to high speed. On by default."""
+        self.ensure_open()
+        self.checked(self.lib.c6_sd_clock_limit(self.handle, int(bool(enabled))))
+
     def sd_state(self):
         self.ensure_open()
-        fields = (C.c_uint64 * 7)()
+        fields = (C.c_uint64 * 8)()
         self.checked(self.lib.c6_sd_stats(self.handle, fields))
         result = dict(zip(("size", "state", "bus_width", "commands", "bytes_read", "bytes_written", "trace_length"), fields))
+        result["high_speed"] = bool(fields[7])
         result["present"] = bool(result["size"])
         result["trace"] = []
         for index in range(result.pop("trace_length")):

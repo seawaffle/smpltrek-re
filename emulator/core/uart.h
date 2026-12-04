@@ -18,6 +18,7 @@ class Uart {
     bool interrupt_high = false, thre_pending = true, timed_out = false;
     uint32_t cause() const;
     unsigned trigger() const;
+    bool dma_mode() const { return (regs[2] & 9) == 9 && dma_request; }
     void refresh();
     void touch(uint64_t cycle);
     void start(uint64_t cycle);
@@ -25,6 +26,9 @@ public:
     std::function<bool()> pins_ready;
     std::function<bool()> clock_running;
     std::function<void()> interrupt;
+    // An EDMA event (SPRUH79C 30.2.9), raised in the FIFO mode with FCR's DMAMODE1 set: receive when the receiver
+    // FIFO reaches its trigger level or times out, transmit when the transmitter FIFO empties or UTRST is set.
+    std::function<void(bool receive)> dma_request;
     std::function<void(uint8_t, uint64_t)> transmitted;
     void reset();
     void advance(uint64_t cycle);

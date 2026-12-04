@@ -267,6 +267,7 @@ class Board(unittest.TestCase):
         base = 0x01c40000
         self.put(cpu, base, 3)
         self.put(cpu, base + 4, 0x100 | rate)
+        cpu.sd_clock_limit(rate >= 3)     # these tests count cycles at the fastest dividers, 93 and 46.5 MHz
         self.put(cpu, base + 0x14, 7)
         self.put(cpu, base, 0)
         return base
@@ -522,7 +523,7 @@ class Board(unittest.TestCase):
                 self.assertEqual(cpu.read(0x5000, 8), b"\x02\x05" + bytes(6))
                 self.assertTrue(self.get(cpu, 0x01c01068) & (1 << 16))
                 self.assertTrue(self.get(cpu, base + 8) & 1)
-                # CMD6 checks high-speed availability; this SDSC supports default functions only.
+                # CMD6 in check mode: high speed is there and would be selected; nothing is switched.
                 for i, value in enumerate([0x110004, base + 0x28, 16 << 16 | 4, 0x5000,
                                             0x40000, 0xffff, 0x400000, 1]):
                     self.put(cpu, 0x01c04200 + i * 4, value)
@@ -532,8 +533,9 @@ class Board(unittest.TestCase):
                 while cpu.state()["cycles"] < end:
                     cpu.run(min(step, end - cpu.state()["cycles"]))
                 status = cpu.read(0x5000, 64)
-                self.assertEqual(int.from_bytes(status[12:14], "big"), 1)  # default speed supported, high speed absent
-                self.assertEqual(status[16] & 15, 15)  # requested function 1 cannot be selected
+                self.assertEqual(int.from_bytes(status[12:14], "big"), 3)  # default speed and high speed
+                self.assertEqual(status[16] & 15, 1)   # function 1 of group 1 can be selected
+                self.assertFalse(cpu.sd_state()["high_speed"])
                 self.put(cpu, base + 0x1c, 512)
                 self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 6)
                 self.sd_command(cpu, base, 24, 9 * 512, 0x1aa00)
@@ -593,6 +595,70 @@ class Board(unittest.TestCase):
                 snapshots.append((cpu.state(), cpu.sd_state(), cpu.mmio_trace()))
         self.assertEqual(snapshots[0], snapshots[1])
         self.assertEqual(snapshots[0], snapshots[2])
+
+    def test_sd_high_speed_switch_and_the_clock_each_mode_allows(self):
+        # SD Physical Layer 2.00, 4.3.10: CMD6 in switch mode with function 1 of group 1 selects high speed, a clock
+        # of up to 50 MHz in place of 25 MHz, and TRAN_SPEED in the CSD reads 0x5A; CMD0 returns to default speed.
+        # The memory clock is 186 MHz / (2 x (CLKRT + 1)): CLKRT 3 is 23.25 MHz, 1 is 46.5 MHz, 0 is 93 MHz.
+        image = bytes((i * 7 + i // 512) & 255 for i in range(2 * 1024 * 1024))
+        def machine():
+            cpu = self.machine().__enter__()
+            cpu.sd_load(image)
+            base = self.identify_sd(cpu)
+            cpu.sd_clock_limit(True)
+            self.enable_module(cpu, 0x01c10000, 0)
+            cpu.map(0x4000, 8192, 3)
+            self.put(cpu, 0x01c01030, 0x10000)
+            return cpu, base
+        def command(cpu, base, clkrt, index, argument=0, flags=0x200, size=0):
+            """One command at the given divider; with `size`, its data read by EDMA into 0x5000."""
+            self.put(cpu, base + 4, 0x100 | clkrt)
+            if size:
+                for i, value in enumerate([0x110004, base + 0x28, 16 << 16 | 4, 0x5000, 0x40000, 0xffff, 0x400000, size // 64]):
+                    self.put(cpu, 0x01c04200 + i * 4, value)
+                self.put(cpu, base + 0x1c, min(size, 512)); self.put(cpu, base + 0x20, 1)
+                self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 4)
+            self.get(cpu, base + 8)
+            self.put(cpu, base + 0x34, argument)
+            self.put(cpu, base + 0x30, index | flags)
+            cpu.run((48 + 144 + 80 + size * 8 + 64) * 4 * (clkrt + 1))
+            return cpu.read(0x5000, size)
+        cpu, base = machine()
+        with cpu:
+            # Default speed: 23.25 MHz is fine, and the check mode changes nothing.
+            status = command(cpu, base, 3, 6, 0x00fffff1, 0x1a200, 64)
+            self.assertEqual((int.from_bytes(status[12:14], "big"), status[16] & 15, cpu.sd_state()["high_speed"]), (3, 1, False))
+            self.assertEqual(command(cpu, base, 3, 17, 9 * 512, 0x1a200, 512), image[9 * 512:10 * 512])
+            # A function the card does not have (group 2, function 1) is refused, and then nothing is switched.
+            status = command(cpu, base, 3, 6, 0x80ffff11, 0x1a200, 64)
+            self.assertEqual((status[16] >> 4, status[16] & 15, cpu.sd_state()["high_speed"]), (15, 1, False))
+            # The switch.
+            status = command(cpu, base, 3, 6, 0x80fffff1, 0x1a200, 64)
+            self.assertEqual((status[16] & 15, cpu.sd_state()["high_speed"]), (1, True))
+            self.assertEqual(command(cpu, base, 1, 17, 11 * 512, 0x1a200, 512), image[11 * 512:12 * 512])   # 46.5 MHz
+            # 0xF for a group keeps its function; the status reports the current one.
+            status = command(cpu, base, 3, 6, 0x80ffffff, 0x1a200, 64)
+            self.assertEqual((status[16] & 15, cpu.sd_state()["high_speed"]), (1, True))
+            command(cpu, base, 3, 7, 0, 0)                           # deselect, to read the CSD
+            command(cpu, base, 3, 9, 0x10000, 0x400)
+            csd = sum(self.get(cpu, base + 0x38 + i * 4) << (i * 32) for i in range(4))
+            self.assertEqual(csd >> 96 & 255, 0x5a)
+            command(cpu, base, 3, 7, 0x10000, 0x300)
+            with self.assertRaisesRegex(CoreFault, "high-speed mode"):
+                command(cpu, base, 0, 17, 9 * 512, 0x1a200, 512)     # 93 MHz
+        cpu, base = machine()
+        with cpu:
+            with self.assertRaisesRegex(CoreFault, "93000 kHz.*default-speed mode"):
+                command(cpu, base, 0, 17, 9 * 512, 0x1a200, 512)
+        cpu, base = machine()
+        with cpu:
+            command(cpu, base, 3, 6, 0x80fffff1, 0x1a200, 64)
+            command(cpu, base, 3, 0, 0, 0x4000)                      # CMD0: default speed again
+            self.assertFalse(cpu.sd_state()["high_speed"])
+        cpu, base = machine()
+        with cpu:
+            with self.assertRaisesRegex(CoreFault, "46500 kHz.*default-speed mode"):
+                command(cpu, base, 1, 17, 9 * 512, 0x1a200, 512)
 
     def configure_i2c(self, cpu, pins=True):
         base = 0x01c22000
@@ -861,6 +927,60 @@ class Board(unittest.TestCase):
                 self.assertEqual(cpu.audio_output()[1]["transmitted_words"], 8)
         self.assertEqual(snapshots[0], snapshots[1])
         self.assertEqual(snapshots[0], snapshots[2])
+
+    def test_mcasp_audio_fifo_plays_and_records_eight_words_an_event_as_without_it(self):
+        # SPRUH79C 23.0.21.3.4, 23.1.44-48: AFIFOREV 0x1000, WFIFOCTL 0x1010, WFIFOSTS 0x1014, RFIFOCTL 0x1018,
+        # RFIFOSTS 0x101C; 64 words each way; an event to the host for every xNUMEVT words.
+        WORDS = 32
+        played = [(index * 0x01010101 + 0x80000001) & 0xffffffff for index in range(WORDS)]
+        adc = [0x80000000, 0, 0x12345678, 0xffffffff]
+        results = {}
+        for fifo in (False, True):
+            with self.subTest(fifo=fifo), self.machine() as cpu:
+                base = self.configure_mcasp(cpu)
+                self.enable_module(cpu, 0x01c10000, 0)
+                cpu.map(0x4000, 8192, 3)
+                cpu.audio_input(struct.pack("<4I", *adc), loop=True)
+                cpu.write(0x4000, struct.pack(f"<{WORDS}I", *played))
+                self.assertEqual([self.get(cpu, base + offset) for offset in (0x1000, 0x1010, 0x1014, 0x1018, 0x101c)],
+                                 [0x44311100, 0x1004, 0, 0x1004, 0])
+                per_event = 8 if fifo else 1
+                # Constant-address data port, 32-bit words. With the FIFO: AB-synchronised, 8 words an event.
+                for param, receive in ((0, True), (1, False)):
+                    opt = (0x100201 if receive else 0x101202) | (4 if fifo else 0)
+                    src, dst = (base + 0x2000, 0x5000) if receive else (0x4000, base + 0x2000)
+                    step = per_event * 4 if fifo else 4
+                    indices, frame = (0x40000, step << 16) if receive else (4, step)
+                    counts = (per_event << 16 | 4, WORDS // per_event) if fifo else (0x10004, WORDS)
+                    words = [opt, src, counts[0], dst, indices, 0x1ffff if not fifo else 0xffff, frame, counts[1]]
+                    for index, value in enumerate(words):
+                        self.put(cpu, 0x01c04000 + param * 32 + index * 4, value)
+                if fifo:
+                    with self.assertRaisesRegex(ValueError, "one serialiser"):
+                        self.put(cpu, base + 0x1010, 0x10802)
+                    for offset in (0x1010, 0x1018):
+                        self.put(cpu, base + offset, 0x0801)      # 8 words an event, 1 word a transfer
+                        self.put(cpu, base + offset, 0x10801)     # then enable
+                self.put(cpu, 0x01c01030, 3)
+                self.put(cpu, base + 0x44, 0x606)
+                cpu.run(1)
+                if fifo:        # the empty write FIFO asked at once and went on asking while it had room for 8:
+                    self.assertEqual(self.get(cpu, base + 0x1014), WORDS - 1)   # all 32 came; one is in the serialiser
+                self.put(cpu, base + 0x44, 0x1e1e)
+                first = (cpu.state()["cycles"] // 7750 + 1) * 7750 + 3875
+                cpu.run(first + (WORDS - 1) * 3875 - cpu.state()["cycles"])
+                data, state = cpu.audio_output()
+                self.assertEqual((state["transmitted_words"], state["received_words"], state["underruns"], state["overruns"]),
+                                 (WORDS, WORDS, 0, 0))
+                self.assertEqual(self.get(cpu, 0x01c00300), 0)    # no EDMA event missed
+                results[fifo] = (data, cpu.read(0x5000, WORDS * 4), state["first_capture_cycle"], state["last_capture_cycle"])
+                if fifo:
+                    self.assertEqual(self.get(cpu, base + 0x101c), 0)
+                    self.put(cpu, base + 0x1010, 0x0801)          # disabling flushes
+                    self.assertEqual(self.get(cpu, base + 0x1014), 0)
+        self.assertEqual(results[True][0], struct.pack(f"<{WORDS}I", *played))
+        self.assertEqual(results[True][1], struct.pack("<4I", *adc) * (WORDS // 4))
+        self.assertEqual(results[True], results[False])
 
     def test_mcasp_finite_adc_input_pads_eof_and_stays_still_with_receiver_reset(self):
         with self.machine() as cpu:
@@ -1646,6 +1766,81 @@ class Board(unittest.TestCase):
         self.assertEqual(asleep[3]["sleeps"], 10)
         self.assertEqual(asleep[1], awake[1] - asleep[3]["cycles"])       # TSCL fell behind by the time slept
         self.assertGreater(asleep[3]["cycles"], 0.95 * awake[1])
+
+    def uart_dma_receive(self, cpu, base, half):
+        """EDMA3_0 channel 12 (UART1 receive, SPRS590G Table 6-12) reading RBR a byte an event into two halves of a
+        ring at 0x5000. The channel's own set fills the first half and links to a pair of sets that link to each
+        other, one for each half, so the ring goes round for ever."""
+        self.enable_module(cpu, 0x01c10000, 0)
+        cpu.map(0x4000, 8192, 3)
+        for at, destination, link in ((0x4180, 0x5000, 0x4800), (0x4800, 0x5000 + half, 0x4820), (0x4820, 0x5000, 0x4800)):
+            # OPT 0: A-synchronised, incrementing; SRCBIDX 0 keeps the source at RBR, DSTBIDX 1; BCNTRLD = half.
+            words = [0, base, half << 16 | 1, destination, 0x00010000, half << 16 | link, 0, 1]
+            for word, value in enumerate(words):
+                self.put(cpu, 0x01c00000 + at + word * 4, value)
+        self.put(cpu, 0x01c01030, 1 << 12)                # EESR: channel 12
+
+    def test_uart_receive_by_edma_takes_the_panel_stream_with_no_interrupt(self):
+        # SPRUH79C 30.2.9: in the FIFO mode with DMAMODE1 set, a receive event each time the receiver FIFO reaches
+        # its trigger level or times out. Trigger level 1, one byte an event.
+        HALF, MESSAGE = 100, 88698                        # a ring of 200 bytes: not a whole number of 48-byte rounds
+        with self.machine() as cpu:
+            base = self.configure_uart(cpu, loopback=False)
+            self.put(cpu, 0x01800104, 46)                 # UART1 -> CPU interrupt 4, to see that none is raised
+            self.put(cpu, base + 4, 0)                    # no UART interrupt
+            self.put(cpu, base + 8, 0x0f)                 # FIFO on and cleared, DMAMODE1, trigger level 1
+            self.uart_dma_receive(cpu, base, HALF)
+            for channel in range(16): cpu.panel_level(channel, 0x1000 + 0x111 * channel)
+            cpu.panel_stream()
+            cpu.run(100 * MESSAGE + 16000 + 1)            # 100 messages, 300 bytes: the ring wraps
+            order = (0, 4, 3, 7, 11, 13, 10, 14, 15, 2, 1, 5, 9, 6, 8, 12)
+            sent = bytearray()
+            for message in range(100):
+                channel = order[message % 16]; level = 0x1000 + 0x111 * channel
+                sent += bytes([0xb0 | channel, level & 0x7f, level >> 7])
+            ring = bytearray(2 * HALF)
+            for index, byte in enumerate(sent): ring[index % (2 * HALF)] = byte
+            self.assertEqual(cpu.read(0x5000, 2 * HALF), bytes(ring))
+            self.assertEqual(self.get(cpu, base + 0x14) & 3, 0)       # nothing left in the FIFO, no overrun
+            self.assertEqual(self.get(cpu, 0x01800004) & (1 << 14), 0)   # EVTFLAG1: no UART1 interrupt event
+            self.assertEqual(self.get(cpu, 0x01c00300), 0)            # EMR: no event was missed
+            # With DMAMODE1 clear the UART raises no EDMA event (the manual says always to set it).
+            self.put(cpu, base + 8, 0x07)
+            before = cpu.read(0x5000, 2 * HALF)
+            cpu.run(3 * MESSAGE)
+            self.assertEqual(cpu.read(0x5000, 2 * HALF), before)
+            self.assertEqual(self.get(cpu, base + 0x14) & 1, 1)
+
+    def test_uart_dma_events_at_the_trigger_level_the_time_out_and_an_empty_transmitter(self):
+        with self.machine() as cpu:
+            base = self.configure_uart(cpu, loopback=False)
+            self.put(cpu, base + 4, 0)
+            self.put(cpu, base + 8, 0x8f)                 # DMAMODE1, trigger level 8
+            self.enable_module(cpu, 0x01c10000, 0)
+            event = lambda channel: bool(self.get(cpu, 0x01c01000) >> channel & 1)   # ER
+            clear = lambda channel: self.put(cpu, 0x01c01008, 1 << channel)          # ECR
+            cpu.uart_receive(1, bytes(7)); cpu.run(1)
+            self.assertFalse(event(12))
+            cpu.uart_receive(1, b"x"); cpu.run(1)
+            self.assertTrue(event(12))                    # the eighth character: the trigger level is reached
+            clear(12)
+            cpu.uart_receive(1, b"y"); cpu.run(1)
+            self.assertFalse(event(12))                   # above it: no new event
+            self.put(cpu, base + 8, 0x8b)                 # clear the receiver FIFO
+            cpu.uart_receive(1, b"abc"); cpu.run(35199)
+            self.assertFalse(event(12))
+            cpu.run(2)
+            self.assertTrue(event(12))                    # the time-out, four character times after the last
+            clear(12)
+            # Transmit: an event when the last byte leaves the transmitter FIFO for the shift register, and when
+            # UTRST takes the transmitter out of reset.
+            self.put(cpu, base + 0x10, 0x10)              # loopback, so the pins are not needed
+            self.assertFalse(event(13))
+            self.put(cpu, base, 0x55); cpu.run(1)
+            self.assertTrue(event(13))
+            clear(13)
+            self.put(cpu, base + 0x30, 0x2001); self.put(cpu, base + 0x30, 0x6001); cpu.run(1)
+            self.assertTrue(event(13))
 
     def test_panel_stream_sends_every_channel_in_the_units_order_at_the_measured_rate(self):
         # M1 bench D1, D2: 4192-4196 messages a second whether or not a pad is touched, 262 a second on one

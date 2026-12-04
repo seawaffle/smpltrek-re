@@ -445,8 +445,8 @@ and channel order as measured in device sessions M1 and M2; even spacing and idl
 assumptions; see the emulator README). In the FIFO mode the receiver time-out is modelled (SPRUH79C
 30.2.5.3.1): four character times after the latest character into or out of a receiver FIFO that
 holds one, IIR reads `0xC` if ERBI is set and the level is under the trigger level; a read of RBR, a
-new character, a FIFO clear or URRST clears it. Other panel MCU messages (`A1`), DMA events and modem
-support are not modelled. The configuration
+new character, a FIFO clear or URRST clears it. With FCR's DMAMODE1 set the UARTs raise their EDMA
+events (30.2.9). Other panel MCU messages (`A1`) and modem support are not modelled. The configuration
 plane stays accessible with the PSC functional clock disabled, because the stock driver disables
 PWREMU before enabling that clock. This is a model assumption; shifting requires the clock.
 

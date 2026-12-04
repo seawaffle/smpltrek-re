@@ -38,6 +38,7 @@ void Uart::start(uint64_t cycle) {
     if (lcr & 0xe0) throw std::runtime_error("UART break/stick parity/DLAB mode is not implemented");
     if (regs[13] > 1) throw std::runtime_error("UART MDR mode is not implemented");
     shifting = tx.front(); tx.pop_front(); thre_pending = tx.empty();
+    if (tx.empty() && dma_mode()) dma_request(false);
     deadline = cycle + uint64_t(bits) * (regs[13] ? 13 : 16) * divisor * 2;
     refresh();
 }
@@ -54,13 +55,17 @@ void Uart::advance(uint64_t cycle) {
         // At or above the trigger level the data-ready interrupt "is asserted again" (Table 30-11) and IIR goes on
         // reading data-ready; below it the time-out is the cause, raised by refresh.
         if ((regs[1] & 1) && rx.size() >= trigger()) interrupt();
+        if (dma_mode()) dma_request(true);
     }
     refresh();
 }
 bool Uart::receive(uint8_t value, uint64_t cycle) {
     if (!(regs[12] & 0x2000)) return false;
     if (rx.size() >= (regs[2] & 1 ? 16u : 1u)) { line_errors |= 2; overruns++; }
-    else { rx.push_back(value); touch(cycle); }
+    else {
+        rx.push_back(value); touch(cycle);
+        if (rx.size() == trigger() && dma_mode()) dma_request(true);
+    }
     refresh();
     return true;
 }
@@ -104,6 +109,7 @@ void Uart::write(uint32_t offset, uint32_t value, uint64_t cycle) {
     case 0x30:
         if (!(value & 0x2000)) { rx.clear(); line_errors = 0; touch(cycle); }
         if (!(value & 0x4000)) { tx.clear(); shifting.reset(); deadline = UINT64_MAX; thre_pending = true; }
+        else if (!(regs[12] & 0x4000) && dma_mode()) dma_request(false); // out of reset: the transmitter can take data
         regs[12] = value & 0x6001; break;
     case 0xc: case 0x10: case 0x1c: case 0x20: case 0x24: case 0x34: regs[offset / 4] = value & 255; break;
     default: throw std::runtime_error("unimplemented UART register write");

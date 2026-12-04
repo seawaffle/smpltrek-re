@@ -1,6 +1,7 @@
 #include "mmcsd.h"
 #include <algorithm>
 #include <stdexcept>
+#include <string>
 
 namespace {
 constexpr uint32_t DXRDY = 0x200, DRRDY = 0x400, RSPDNE = 4, TOUTRS = 16;
@@ -135,6 +136,10 @@ void MmcSd::complete_command() {
             throw std::runtime_error("MMCSD FIFO direction does not match SD command");
         if (((regs[0] & 4) ? 4u : 1u) != card.width)
             throw std::runtime_error("MMCSD and card bus widths do not match");
+        // The memory clock is the 186 MHz function clock / (2 x (CLKRT + 1)), halved again by DIV4 (SPRUH79C 25.2.1).
+        if (uint64_t period = 4 * ((regs[1] & 255) + 1) * ((regs[1] & 0x200) ? 2 : 1); clock_limit && 372000000 > uint64_t(card.max_hz()) * period)
+            throw std::runtime_error(std::string("SD data clocked at ") + std::to_string(372000 / period) + " kHz: the card is in " +
+                                     (card.high_speed ? "high-speed mode (50 MHz at most)" : "default-speed mode (25 MHz at most; CMD6 switches to high speed)"));
         data_active = true; data_crc = false; data_position = 0; fifo_used = true;
         regs[0x24 / 4] = blocks; ready(); resume_data();
     }

@@ -25,6 +25,7 @@ class MmcSd {
     void data_clock();
 public:
     SdCard card;
+    bool clock_limit = true; // refuse a data transfer clocked faster than the card's mode allows
     std::function<bool()> clock_running;
     std::function<bool()> pins_ready;
     std::function<void(bool)> dma_request;
