@@ -153,12 +153,16 @@ class ReservedWrites(unittest.TestCase):
                     reads = cpu.reserved_low_read_state()
                     self.assertEqual(reads["count"], sum(any(part in text for part in ("*+a0(", "*a0,", "*a11,", "*b0,", "*b2,")) for text in texts))
                     results.append((state, reads))
-                    with self.assertRaisesRegex(ValueError, "fresh board"):
-                        cpu.reserved_low_reads(False)
                     with self.assertRaisesRegex(ValueError, "unmapped"):
                         cpu.read(0, 4)
                     with self.assertRaisesRegex(ValueError, "does not map RAM"):
                         cpu.map(0, 4096, 7)
+                    # Off is allowed mid-run (the firmware that needed it has ended); on again is not.
+                    cpu.reserved_low_reads(False)
+                    self.assertFalse(cpu.reserved_low_read_state()["enabled"])
+                    with self.assertRaisesRegex(ValueError, "fresh board"):
+                        cpu.reserved_low_reads(True)
+                    cpu.reserved_low_reads(False)
             self.assertEqual(results[0], results[1])
         with self.read_machine(["ldw .D1T1 *+a1(4),a4", "nop 4", "ldh .D1T1 *+a0(6),a5", "nop 4"]) as cpu:
             cpu.run(100)
@@ -265,8 +269,20 @@ class ReservedWrites(unittest.TestCase):
                 self.assertEqual(self.get(cpu, address), 0)
             with self.assertRaises(ValueError):
                 self.get(cpu, 0x01820400)  # BUSERR is not fabricated.
+            # The policy can be ended mid-run. The guard on the interrupt controller then no longer applies (the
+            # unit's store set no event flag, M2 LOWW), the record stays, and it cannot be switched on again.
+            cpu.reserved_low_writes(False)
+            self.put(cpu, 0x018000cc, 0x7fffffff)
+            self.assertEqual(self.get(cpu, 0x018000cc), 0x7fffffff)
+            self.assertEqual(cpu.reserved_low_state()["count"], 1)
             with self.assertRaisesRegex(ValueError, "fresh board"):
-                cpu.reserved_low_writes(False)
+                cpu.reserved_low_writes(True)
+        with self.machine(["stb .D1T1 a4,*a0", "stb .D1T1 a4,*a0"]) as cpu:
+            cpu.run(1)
+            cpu.reserved_low_writes(False)
+            with self.assertRaisesRegex(CoreFault, "unmapped"):    # a low store is a fault again
+                cpu.run(4)
+            self.assertEqual(cpu.reserved_low_state()["count"], 1)
 
     def test_trace_overflow_faults_without_losing_earlier_stores(self):
         with self.machine(["stb .D1T1 a4,*a0", "b .S1 c2100000", "nop 5"]) as cpu:

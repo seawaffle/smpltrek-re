@@ -3072,7 +3072,8 @@ int c6_board_eager_polling(void *handle, uint32_t enabled) {
 }
 int c6_reserved_low_writes(void *handle, uint32_t enabled) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] {
-        if (!m->board.enabled || m->cycles || !m->board.reserved_writes.empty())
+        // Switching it off is allowed at any time: the host says the firmware that needed it has ended.
+        if (!m->board.enabled || (enabled && (m->cycles || !m->board.reserved_writes.empty())))
             throw std::runtime_error("reserved-low policy must be selected before execution on a fresh board");
         if (enabled) for (const auto &region : m->regions) if (region.begin < Board::RESERVED_END)
             throw std::runtime_error("reserved-low policy conflicts with mapped RAM");
@@ -3081,7 +3082,7 @@ int c6_reserved_low_writes(void *handle, uint32_t enabled) {
 }
 int c6_reserved_low_reads(void *handle, uint32_t enabled) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] {
-        if (!m->board.enabled || m->cycles || m->board.reserved_read_count)
+        if (!m->board.enabled || (enabled && (m->cycles || m->board.reserved_read_count)))
             throw std::runtime_error("reserved-low policy must be selected before execution on a fresh board");
         if (enabled) for (const auto &region : m->regions) if (region.begin < Board::RESERVED_END)
             throw std::runtime_error("reserved-low policy conflicts with mapped RAM");
