@@ -23,7 +23,7 @@ void SdCard::load(const uint8_t *data, uint32_t size) {
     if (commands) throw std::runtime_error("SD backing must be loaded before card commands");
     if (!data || size < 2 * 1024 * 1024 || size > 1024 * 1024 * 1024 || !std::has_single_bit(size))
         throw std::runtime_error("SDSC backing must be a power-of-two size from 2 MiB to 1 GiB");
-    image.assign(data, data + size); state = 0; width = 1; app = false;
+    image.assign(data, data + size); state = 0; width = 1; app = false; high_speed = false;
     bytes_read = bytes_written = 0; trace.clear(); logged = 0;
     cid = {0x0101ab00, 0x31100000, 0x534d504c, 0x45454d53}; crc(cid);
     csd = {};
@@ -59,7 +59,7 @@ SdReply SdCard::command(uint32_t index, uint32_t argument, uint64_t cycle) {
         default: throw std::runtime_error("unsupported SD application command " + std::to_string(index));
         }
     } else switch (index) {
-    case 0: state = 0; width = 1; break;
+    case 0: state = 0; width = 1; high_speed = false; break;
     case 1: case 5: out.responds = false; break; // SD memory card does not answer MMC/SDIO probes
     case 8:
         if ((argument & 0xf00) != 0x100) out.responds = false;
@@ -73,15 +73,20 @@ SdReply SdCard::command(uint32_t index, uint32_t argument, uint64_t cycle) {
         state = 3; out.words[0] = 0x10000 | status(); break; // fixed RCA = 1
     case 6: {
         if (state != 4) { illegal(); break; }
-        // SWITCH_FUNC check/switch status: only default functions are supported.
-        // High-speed and other requested nondefault functions report selection 0xF.
+        // SWITCH_FUNC check (bit 31 clear) or switch (set) and its 64-byte status. Group 1 has the default function
+        // and high speed (function 1); the other groups have their default function only. A function the card
+        // does not have reports selection 0xF, and then a switch changes nothing (SD 2.00, 4.3.10.3).
         out.data.resize(64); out.data[1] = 1;
+        bool switching = argument >> 31, refused = false, speed = high_speed;
         for (unsigned group = 1; group <= 6; group++) {
-            out.data[15 - 2 * group] = 1; // function-0 support bitmap, big endian
-            unsigned requested = (argument >> ((group - 1) * 4)) & 15;
-            unsigned selected = requested == 0 || requested == 15 ? 0 : 15;
+            out.data[15 - 2 * group] = group == 1 ? 3 : 1; // support bitmap, big endian
+            unsigned requested = (argument >> ((group - 1) * 4)) & 15, current = group == 1 && high_speed ? 1 : 0;
+            unsigned selected = requested == 15 ? current : requested == 0 || (group == 1 && requested == 1) ? requested : 15;
+            if (selected == 15) refused = true;
+            else if (group == 1) speed = selected == 1;
             out.data[16 - (group - 1) / 2] |= selected << ((group % 2) ? 0 : 4);
         }
+        if (switching && !refused) high_speed = speed;
         state = 5; break;
     }
     case 7:
@@ -90,7 +95,11 @@ SdReply SdCard::command(uint32_t index, uint32_t argument, uint64_t cycle) {
         state = 4; break;
     case 9: case 10:
         if (argument != 0x10000 || (state != 3 && state != 4)) { out.responds = false; break; }
-        out.long_response = true; out.words = index == 9 ? csd : cid; break;
+        out.long_response = true; out.words = index == 9 ? csd : cid;
+        if (index == 9 && high_speed) { // TRAN_SPEED 0x5A, 50 MHz, in place of 0x32
+            out.words[0] &= ~0xffu; out.words[3] = (out.words[3] & ~0xffu) | 0x5a; crc(out.words);
+        }
+        break;
     case 12: state = 4; out.words[0] = status(); break;
     case 13:
         if (argument != 0x10000) out.responds = false;

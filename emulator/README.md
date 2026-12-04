@@ -99,7 +99,7 @@ Not modelled, or modelled from assumption:
   headphones check in M1 (even words = left, HW-61), and key bounce, ghosting and settling;
 - the panel MCU beyond its analogue report stream: no `A1` version reply, no jitter or bursts, an
   untouched pad reads 0 (0 to 4 on the unit);
-- SD erase, high speed, SDIO and hot-plug; NOR program/erase timing and the part number; USB
+- SD erase, SDIO and hot-plug; NOR program/erase timing and the part number; USB
   DMA traffic, high speed and host mode; DMA accesses to reserved memory; cache timing (misses can be counted, not charged:
   [Data cache model](#data-cache-model-2026-12-04));
 - the places where the model continues with an unmeasured value, listed in
@@ -201,10 +201,15 @@ folder; `--long-names` writes VFAT long names (ASCII only), which the default 8.
 `--export-card` saves the private state beside the report. The controller supports identification,
 synthetic CID/CSD, byte-addressed single/multiblock reads/writes and a clocked 64-byte FIFO with PIO
 or EDMA service; MMCST0 clears every read status flag on read, as TI specifies. EDMA channels 16/17
-handle reads/writes, including short final transfers; CMD6 negotiation advertises default speed.
+handle reads/writes, including short final transfers. Since 2026-12-04 the card has high-speed mode (SD
+Physical Layer 2.00, 4.3.10): CMD6 reports it, a CMD6 switch with function 1 of group 1 selects it, the CSD's
+TRAN_SPEED then reads `0x5A`, and CMD0 returns the card to default speed. A data transfer clocked faster than
+the mode allows (25 MHz, or 50 MHz in high speed) stops the run; the memory clock is 186 MHz / (2 x (CLKRT + 1)),
+so CLKRT 3 (23.25 MHz) is the fastest at default speed and CLKRT 1 (46.5 MHz) in high speed.
+`cpu.sd_clock_limit(False)` turns the check off; `cpu.sd_state()["high_speed"]` says which mode the card is in.
 The card answers CMD55 only with RCA 0 before CMD3 (idle, ready and ident, so after every CMD0) and
 only with its published RCA (1) after; any other address gets no response, a command timeout.
-Erase, high speed, SDIO and hot-plug are not modelled. The empty socket is the default.
+Erase, SDIO and hot-plug are not modelled. The empty socket is the default.
 
 **Audio output.** Both `stock.py` and `custom.py` export `audio.wav` alongside `audio.pcm32`. The WAV
 holds the captured signed 32-bit words at 48 kHz; its two channels are McASP slots 0 and 1.

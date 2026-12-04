@@ -3358,6 +3358,9 @@ int c6_sd_load(void *handle, const uint8_t *data, uint32_t size) {
         m->board.mmcsd.card.load(data, size); m->board.gpio_input(4, 0, false);
     });
 }
+int c6_sd_clock_limit(void *handle, uint32_t enabled) {
+    auto m = static_cast<Machine *>(handle); return guarded(m, [&] { m->board.mmcsd.clock_limit = enabled != 0; });
+}
 int c6_sd_read(void *handle, uint32_t offset, uint8_t *data, uint32_t size) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] {
         auto &image = m->board.mmcsd.card.image;
@@ -3371,7 +3374,7 @@ int c6_sd_stats(void *handle, uint64_t *fields) {
         if (!m->board.enabled) throw std::runtime_error("board is not enabled");
         auto &c = m->board.mmcsd.card;
         fields[0] = c.image.size(); fields[1] = c.state; fields[2] = c.width; fields[3] = c.commands;
-        fields[4] = c.bytes_read; fields[5] = c.bytes_written; fields[6] = c.trace.size();
+        fields[4] = c.bytes_read; fields[5] = c.bytes_written; fields[6] = c.trace.size(); fields[7] = c.high_speed;
     });
 }
 int c6_sd_command(void *handle, uint32_t index, uint64_t *cycle, uint32_t *fields) {

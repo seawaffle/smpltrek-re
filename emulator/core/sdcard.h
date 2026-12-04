@@ -20,6 +20,10 @@ class SdCard {
 public:
     std::vector<uint8_t> image;
     uint32_t state = 0, width = 1;
+    // High-speed mode (SD Physical Layer 2.00, 4.3.10): selected by CMD6 in switch mode with function 1 of group 1,
+    // left again by CMD0. The card then takes a clock of up to 50 MHz instead of 25 MHz and its CSD says so.
+    bool high_speed = false;
+    uint32_t max_hz() const { return high_speed ? 50000000 : 25000000; }
     uint64_t commands = 0, bytes_read = 0, bytes_written = 0;
     static constexpr size_t TRACE = 65536;
     std::deque<SdCommand> trace;     // the latest TRACE commands, oldest first

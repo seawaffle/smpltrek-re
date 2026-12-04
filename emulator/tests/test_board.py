@@ -267,6 +267,7 @@ class Board(unittest.TestCase):
         base = 0x01c40000
         self.put(cpu, base, 3)
         self.put(cpu, base + 4, 0x100 | rate)
+        cpu.sd_clock_limit(rate >= 3)     # these tests count cycles at the fastest dividers, 93 and 46.5 MHz
         self.put(cpu, base + 0x14, 7)
         self.put(cpu, base, 0)
         return base
@@ -522,7 +523,7 @@ class Board(unittest.TestCase):
                 self.assertEqual(cpu.read(0x5000, 8), b"\x02\x05" + bytes(6))
                 self.assertTrue(self.get(cpu, 0x01c01068) & (1 << 16))
                 self.assertTrue(self.get(cpu, base + 8) & 1)
-                # CMD6 checks high-speed availability; this SDSC supports default functions only.
+                # CMD6 in check mode: high speed is there and would be selected; nothing is switched.
                 for i, value in enumerate([0x110004, base + 0x28, 16 << 16 | 4, 0x5000,
                                             0x40000, 0xffff, 0x400000, 1]):
                     self.put(cpu, 0x01c04200 + i * 4, value)
@@ -532,8 +533,9 @@ class Board(unittest.TestCase):
                 while cpu.state()["cycles"] < end:
                     cpu.run(min(step, end - cpu.state()["cycles"]))
                 status = cpu.read(0x5000, 64)
-                self.assertEqual(int.from_bytes(status[12:14], "big"), 1)  # default speed supported, high speed absent
-                self.assertEqual(status[16] & 15, 15)  # requested function 1 cannot be selected
+                self.assertEqual(int.from_bytes(status[12:14], "big"), 3)  # default speed and high speed
+                self.assertEqual(status[16] & 15, 1)   # function 1 of group 1 can be selected
+                self.assertFalse(cpu.sd_state()["high_speed"])
                 self.put(cpu, base + 0x1c, 512)
                 self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 6)
                 self.sd_command(cpu, base, 24, 9 * 512, 0x1aa00)
@@ -593,6 +595,70 @@ class Board(unittest.TestCase):
                 snapshots.append((cpu.state(), cpu.sd_state(), cpu.mmio_trace()))
         self.assertEqual(snapshots[0], snapshots[1])
         self.assertEqual(snapshots[0], snapshots[2])
+
+    def test_sd_high_speed_switch_and_the_clock_each_mode_allows(self):
+        # SD Physical Layer 2.00, 4.3.10: CMD6 in switch mode with function 1 of group 1 selects high speed, a clock
+        # of up to 50 MHz in place of 25 MHz, and TRAN_SPEED in the CSD reads 0x5A; CMD0 returns to default speed.
+        # The memory clock is 186 MHz / (2 x (CLKRT + 1)): CLKRT 3 is 23.25 MHz, 1 is 46.5 MHz, 0 is 93 MHz.
+        image = bytes((i * 7 + i // 512) & 255 for i in range(2 * 1024 * 1024))
+        def machine():
+            cpu = self.machine().__enter__()
+            cpu.sd_load(image)
+            base = self.identify_sd(cpu)
+            cpu.sd_clock_limit(True)
+            self.enable_module(cpu, 0x01c10000, 0)
+            cpu.map(0x4000, 8192, 3)
+            self.put(cpu, 0x01c01030, 0x10000)
+            return cpu, base
+        def command(cpu, base, clkrt, index, argument=0, flags=0x200, size=0):
+            """One command at the given divider; with `size`, its data read by EDMA into 0x5000."""
+            self.put(cpu, base + 4, 0x100 | clkrt)
+            if size:
+                for i, value in enumerate([0x110004, base + 0x28, 16 << 16 | 4, 0x5000, 0x40000, 0xffff, 0x400000, size // 64]):
+                    self.put(cpu, 0x01c04200 + i * 4, value)
+                self.put(cpu, base + 0x1c, min(size, 512)); self.put(cpu, base + 0x20, 1)
+                self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 4)
+            self.get(cpu, base + 8)
+            self.put(cpu, base + 0x34, argument)
+            self.put(cpu, base + 0x30, index | flags)
+            cpu.run((48 + 144 + 80 + size * 8 + 64) * 4 * (clkrt + 1))
+            return cpu.read(0x5000, size)
+        cpu, base = machine()
+        with cpu:
+            # Default speed: 23.25 MHz is fine, and the check mode changes nothing.
+            status = command(cpu, base, 3, 6, 0x00fffff1, 0x1a200, 64)
+            self.assertEqual((int.from_bytes(status[12:14], "big"), status[16] & 15, cpu.sd_state()["high_speed"]), (3, 1, False))
+            self.assertEqual(command(cpu, base, 3, 17, 9 * 512, 0x1a200, 512), image[9 * 512:10 * 512])
+            # A function the card does not have (group 2, function 1) is refused, and then nothing is switched.
+            status = command(cpu, base, 3, 6, 0x80ffff11, 0x1a200, 64)
+            self.assertEqual((status[16] >> 4, status[16] & 15, cpu.sd_state()["high_speed"]), (15, 1, False))
+            # The switch.
+            status = command(cpu, base, 3, 6, 0x80fffff1, 0x1a200, 64)
+            self.assertEqual((status[16] & 15, cpu.sd_state()["high_speed"]), (1, True))
+            self.assertEqual(command(cpu, base, 1, 17, 11 * 512, 0x1a200, 512), image[11 * 512:12 * 512])   # 46.5 MHz
+            # 0xF for a group keeps its function; the status reports the current one.
+            status = command(cpu, base, 3, 6, 0x80ffffff, 0x1a200, 64)
+            self.assertEqual((status[16] & 15, cpu.sd_state()["high_speed"]), (1, True))
+            command(cpu, base, 3, 7, 0, 0)                           # deselect, to read the CSD
+            command(cpu, base, 3, 9, 0x10000, 0x400)
+            csd = sum(self.get(cpu, base + 0x38 + i * 4) << (i * 32) for i in range(4))
+            self.assertEqual(csd >> 96 & 255, 0x5a)
+            command(cpu, base, 3, 7, 0x10000, 0x300)
+            with self.assertRaisesRegex(CoreFault, "high-speed mode"):
+                command(cpu, base, 0, 17, 9 * 512, 0x1a200, 512)     # 93 MHz
+        cpu, base = machine()
+        with cpu:
+            with self.assertRaisesRegex(CoreFault, "93000 kHz.*default-speed mode"):
+                command(cpu, base, 0, 17, 9 * 512, 0x1a200, 512)
+        cpu, base = machine()
+        with cpu:
+            command(cpu, base, 3, 6, 0x80fffff1, 0x1a200, 64)
+            command(cpu, base, 3, 0, 0, 0x4000)                      # CMD0: default speed again
+            self.assertFalse(cpu.sd_state()["high_speed"])
+        cpu, base = machine()
+        with cpu:
+            with self.assertRaisesRegex(CoreFault, "46500 kHz.*default-speed mode"):
+                command(cpu, base, 1, 17, 9 * 512, 0x1a200, 512)
 
     def configure_i2c(self, cpu, pins=True):
         base = 0x01c22000

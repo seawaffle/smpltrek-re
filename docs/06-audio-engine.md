@@ -190,3 +190,27 @@ location; project word `0xC1500D00`; the EQ field +32 and the type names. Lofi-1
 On the stock firmware, by ear: the metronome's two pitches (750 Hz and 375 Hz) and whether level 16 distorts; that the
 metronome is not in the USB audio stream to a computer; that ReSmp of the whole mix leaves out USB AUDIO and EXT SRC;
 that a send delay set to 100% shows no dry signal in the send path.
+
+## Looper recording from the inputs, end to end (simulated, 2026-12-04)
+
+SmplTrek 3.2.174 in the emulator, a new project on a card with the presets, a 440 Hz tone at 2^28 on both ADC
+slots, the panel MCU's stream on (the pads are analogue channels). The key order is the manual's "Looper recording
+(live sampling)" (Reference Manual v3, p. 60):
+
+| Step | Keys | Screen |
+|---|---|---|
+| Make track 1 a LOOP track | OK, OK on LOOP, CLR | `1 LOOP` in the track column |
+| Arm | REC, OK on LOOP REC | `●LOOP` over the track column |
+| Start the scene | scene 1 (step key 1) | the transport runs |
+| Record | the track 1 pad (analogue channel 1) | the record icon at the top left, a waveform drawn in the clip cell, the level meter moving |
+| After the clip's length | none | the clip loops, with its waveform icon in the cell |
+
+- The recording is `/SmplTrek/Project/Project001/Audio/loop001.wav`: stereo, 16-bit, 48 kHz, 96,000 frames (one
+  bar at 120 BPM, the new track's default length), with `Temp/loop001.wdt` beside it. Its strongest component is
+  440 Hz and its peak 4,090, which is the input's 2^28 of 2^31 at 16 bits.
+- 414 KiB was written to the card during the 2 s of recording (38,912 bytes written before, 453,120 after).
+- Memory written over the whole run, outside the loaded image: `0xC0000000`-`0xC1506000`, `0xC16D4000`-`0xC16F2000`,
+  `0xC16F3000`-`0xC16F4000` and the heap at `0xC4000000`-`0xC8000000`. Nothing between `0xC16F4000` and `0xC4000000`,
+  and nothing in shared RAM.
+- Pressing REC and PLAY without the scene and the pad records nothing: the transport runs with `●LOOP` shown and
+  the clip stays empty.
