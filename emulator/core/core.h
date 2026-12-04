@@ -214,6 +214,9 @@ int c6_gpio_input(void *machine, uint32_t bank, uint32_t pin, uint32_t high);
 /* External ideal key switches, row/column wiring from the board profile; key 4 is GP5[10]. */
 int c6_key_input(void *machine, uint32_t key, uint32_t down);
 uint64_t c6_interrupt_count(void *machine);
+/* The megamodule's power-down by IDLE with PDCCMD's MEGPD set. fields[3]: powered down now, the number of such
+   sleeps, and the cycles spent in them (TSCL did not count those). */
+int c6_megamodule_sleep(void *machine, uint64_t *fields);
 /* External exceptions (EXCEP) taken since reset; with `blocked`, those taken at a point that cannot be returned to
    (NTSR.IB or NTSR.SPLX set). Not part of c6_interrupt_count. */
 uint64_t c6_exception_count(void *machine, uint32_t blocked);

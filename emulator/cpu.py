@@ -94,6 +94,7 @@ class CPU:
             "gpio_input": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32]),
             "key_input": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32]),
             "interrupt_count": (C.c_uint64, [C.c_void_p]),
+            "megamodule_sleep": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "exception_count": (C.c_uint64, [C.c_void_p, C.c_uint32]),
             "loop_interrupt_count": (C.c_uint64, [C.c_void_p]),
             "fast_forward": (C.c_int, [C.c_void_p, C.c_uint32]),
@@ -455,6 +456,14 @@ class CPU:
             return self.run(cycles)
         finally:
             self.lib.c6_stop_at(self.handle, 0, 0, 0)
+
+    def megamodule_sleep(self):
+        """The megamodule's power-down (an IDLE with PDCCMD's MEGPD set, until an interrupt is taken): `asleep`
+        now, the number of `sleeps` and the `cycles` spent in them, which TSCL did not count."""
+        self.ensure_open()
+        fields = (C.c_uint64 * 3)()
+        self.checked(self.lib.c6_megamodule_sleep(self.handle, fields))
+        return dict(asleep=bool(fields[0]), sleeps=fields[1], cycles=fields[2])
 
     CACHE_COUNTS = ("loads", "stores", "l1d_load_misses", "l1d_store_misses", "l2_load_misses", "l2_store_misses",
                     "l2_writebacks", "uncached")

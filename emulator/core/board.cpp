@@ -15,7 +15,7 @@ std::runtime_error unknown(uint32_t address) {
     char text[80]; std::snprintf(text, sizeof text, "unimplemented MMIO register 0x%08x", address);
     return std::runtime_error(text);
 }
-constexpr uint32_t INTC = 0x01800000, CACHE = 0x01840000;
+constexpr uint32_t INTC = 0x01800000, PDC = 0x01810000, CACHE = 0x01840000;
 constexpr uint32_t SYSCFG = 0x01c14000;
 constexpr uint32_t SYSCFG1 = 0x01e2c000;
 constexpr uint32_t DDRC = 0xb0000000;
@@ -272,7 +272,7 @@ bool Board::device_page(uint32_t base) const {
     return false;
 }
 bool Board::device(uint32_t address, uint32_t size) const {
-    if ((address >= INTC && uint64_t(address) + size <= INTC + 0x200) ||
+    if ((address >= INTC && uint64_t(address) + size <= INTC + 0x200) || (address == PDC && size == 4) ||
         (address >= CACHE && uint64_t(address) + size <= CACHE + 0x8400) ||
         (address >= SYSCFG && uint64_t(address) + size <= SYSCFG + 0x190) ||
         (address >= SYSCFG1 && uint64_t(address) + size <= SYSCFG1 + 0x1c) ||
@@ -723,6 +723,8 @@ uint32_t Board::read_word(uint32_t address, uint64_t cycle) {
         if (!timer_register(address - TIMER[i])) throw unknown(address);
         update_timer(i, cycle); return registers[address];
     }
+    // PDCCMD (SPRUFK5A 9.3): MEGPD is bit 16, and bits 15-0 always read 1.
+    if (address == PDC) return (megpd() ? 0x10000u : 0u) | 0xffffu;
     uint32_t off = address - INTC;
     if (off < 0x200) {
         // After a discarded low store the event flags read as before: on the unit EVTFLAG0-3, EFR and IERR
@@ -830,6 +832,7 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
             watchdog.state = (value & 0xf) == 0xb ? Watchdog::Initial : Watchdog::Disabled;
         schedule_timer(i, cycle); return;
     }
+    if (address == PDC) { registers[PDC] = value & 0x10000; return; }
     uint32_t off = address - INTC;
     if (off < 0x200) {
         if (group(off, 0x20)) {
