@@ -57,7 +57,7 @@ class FastForward(unittest.TestCase):
     def spi_loopback(self, cpu, receive):
         """SPI1 in loopback sends the four bytes at 0x4100 by DMA; `receive` is the PaRAM set
         of the receive channel, triggered once per byte."""
-        for base, module in ((0x01e27000, 10), (0x01c10000, 0)):
+        for base, module in ((0x01e27000, 10), (0x01c10000, 0), (0x01c10000, 1)):   # SPI1; EDMA3_0 CC and TC0
             self.put(cpu, base + 0xa00 + module * 4, 3); self.put(cpu, base + 0x120, 1)
             cpu.run(16)
         spi = 0x01f0e000

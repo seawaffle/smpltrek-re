@@ -215,6 +215,7 @@ public:
     // Their bus accesses carry the PC 0xfffffff1 (PRU0) or 0xfffffff2 (PRU1) in traces and PSC violations.
     static constexpr uint64_t PRU_QUANTUM = 64;
     Pru pru;
+    uint64_t edma_now = 0;                       // the board time of the EDMA service under way
     uint64_t pru_now = 0;                        // the board time PRU bus accesses happen at
     bool pru_busy = false;
     bool pru_tolerant = false;                   // see enable(): PRU accesses to modules that are off

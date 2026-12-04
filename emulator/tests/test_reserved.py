@@ -295,6 +295,7 @@ class ReservedWrites(unittest.TestCase):
     def test_dma_cannot_use_the_cpu_store_policy(self):
         with self.machine(["b .S1 c2100000", "nop 5"]) as cpu:
             self.put(cpu, 0x01c10a00, 3)  # PSC0 module 0: EDMA CC0.
+            self.put(cpu, 0x01c10a04, 3)  # and module 1: TC0, which makes the transfer
             self.put(cpu, 0x01c10120, 1)
             cpu.run(16)
             cpu.map(0xc2200000, 4096, 3)

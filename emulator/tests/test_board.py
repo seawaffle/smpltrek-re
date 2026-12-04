@@ -66,6 +66,28 @@ class Board(unittest.TestCase):
             self.assertEqual(self.get(cpu, 0x01800000) >> 4 & 1, 1)   # and still raises its event
             self.assertEqual(cpu.state()["pc"] & ~31, 0x3000)        # in the new loop
 
+    def test_tim34_as_its_own_timer_stops_instead_of_standing_still(self):
+        # Dual 32-bit unchained mode: only the 1:2 half is modelled. The stock firmware takes TIM34 out of reset and
+        # sets PRD34 without enabling it, which is accepted; enabling it is not, in either order of the writes.
+        for base in (0x01c20000, 0x01c21000, 0x01f0c000, 0x01f0d000):
+            with self.subTest(base=hex(base)), self.machine() as cpu:
+                self.put(cpu, base + 0x18, 24000); self.put(cpu, base + 0x1c, 0x885)
+                self.put(cpu, base + 0x24, 7); self.put(cpu, base + 0x20, 0x90)      # as the stock firmware leaves it
+                cpu.run(1000)
+                self.assertNotEqual(self.get(cpu, base + 0x10), 0)
+                with self.assertRaisesRegex(ValueError, "TIM34 as its own 32-bit timer"):
+                    self.put(cpu, base + 0x20, 0x00800080)
+            with self.subTest(base=hex(base), order="TCR first"), self.machine() as cpu:
+                self.put(cpu, base + 0x20, 0x00800000)
+                with self.assertRaisesRegex(ValueError, "TIM34 as its own 32-bit timer"):
+                    self.put(cpu, base + 0x24, 7)
+        with self.machine() as cpu:      # in the 64-bit mode ENAMODE34 is not a second timer (StarterWare sets both)
+            base = 0x01c21000
+            self.put(cpu, base + 0x18, 0xffffffff); self.put(cpu, base + 0x1c, 0xffffffff)
+            self.put(cpu, base + 0x24, 3); self.put(cpu, base + 0x20, 0x00800080)
+            cpu.run(372000)
+            self.assertEqual(self.get(cpu, base + 0x10), 24000)
+
     def test_host1cfg_is_stored_under_the_kick_lock_and_intxclr_is_accepted(self):
         with self.machine() as cpu:
             self.assertEqual(self.get(cpu, 0x01c14044), 0x00700001)   # the boot ROM, as the unit reads it
@@ -258,6 +280,8 @@ class Board(unittest.TestCase):
 
     def enable_module(self, cpu, base, module):
         self.put(cpu, base + 0xa00 + module * 4, 3)
+        if (base, module) == (0x01c10000, 0):           # EDMA3_0: the channel controller and TC0 together
+            self.put(cpu, base + 0xa04, 3)
         self.put(cpu, base + 0x120, 1)
         cpu.run(16)
 
@@ -1444,6 +1468,42 @@ class Board(unittest.TestCase):
                 self.assertEqual(self.get(cpu, 0x01c04044), 0x4000)
                 self.put(cpu, 0x01c01010, 1 << 2); cpu.run(1)
                 self.assertEqual(cpu.read(0x5010, 8), struct.pack("<2I", 10, 20))
+
+    def test_edma_transfer_goes_to_its_queues_controller_and_waits_while_that_is_off(self):
+        # SPRUH79C 16.2.11: a channel's queue is its DMAQNUM field, Q0's requests go to TC0 and Q1's to TC1.
+        # TC0 is PSC0 module 1 and TC1 module 2. That a request for a controller that is off waits is this model's
+        # reading; it is recorded as a PSC violation with the DMA's PC.
+        PSC0 = 0x01c10000
+        def machine(queue):
+            cpu = self.machine().__enter__()
+            self.put(cpu, PSC0 + 0xa00, 3); self.put(cpu, PSC0 + 0x120, 1); cpu.run(16)     # the channel controller only
+            cpu.map(0x4000, 8192, 3)
+            cpu.write(0x4000, struct.pack("<2I", 0x11111111, 0x22222222))
+            for index, value in enumerate([0x100004 | 2 << 12, 0x4000, 0x00020004, 0x5000, 0x00040004, 0xffff, 0, 1]):
+                self.put(cpu, 0x01c04040 + index * 4, value)
+            self.put(cpu, 0x01c00240, queue << 8)                 # DMAQNUM0: channel 2's queue
+            return cpu
+        for queue in (0, 1):
+            with self.subTest(queue=queue), machine(queue) as cpu:
+                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(100)   # ESR: a manual trigger
+                self.assertEqual(cpu.read(0x5000, 8), bytes(8))   # the controller is off: nothing moved
+                rows, _ = cpu.psc_violations()
+                self.assertEqual([(row["pc"], row["address"], row["psc"], row["module"], row["state"]) for row in rows],
+                                 [(0xfffffff0, 0x01c08000 + 0x400 * queue, 0, 1 + queue, "SwRstDisable")])
+                # The other controller does not help.
+                self.put(cpu, PSC0 + 0xa00 + (2 - queue) * 4, 3); self.put(cpu, PSC0 + 0x120, 1); cpu.run(100)
+                self.assertEqual(cpu.read(0x5000, 8), bytes(8))
+                self.put(cpu, PSC0 + 0xa00 + (1 + queue) * 4, 3); self.put(cpu, PSC0 + 0x120, 1); cpu.run(100)
+                self.assertEqual(cpu.read(0x5000, 8), struct.pack("<2I", 0x11111111, 0x22222222))
+                self.assertEqual(self.get(cpu, 0x01c01068) & 4, 4)    # and completed
+                self.assertEqual(len(cpu.psc_violations()[0]), 1)     # one record for the wait, not one a service
+        with machine(2) as cpu:
+            with self.assertRaisesRegex((ValueError, CoreFault), "queue with no transfer controller"):
+                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(100)
+        with machine(1) as cpu:
+            cpu.psc_strict()
+            with self.assertRaisesRegex((ValueError, CoreFault), "PSC0 module 2"):
+                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(100)
 
     def test_edma_c_indices_and_a_sync_b_count_reload_across_frames(self):
         for ab in (False, True):
