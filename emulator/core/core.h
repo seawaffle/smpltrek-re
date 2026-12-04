@@ -114,9 +114,11 @@ int c6_stop_at(void *machine, uint32_t kind, uint32_t number, uint64_t count);
    registers; compiled blocks and the recurrence fast-forward are off while it is on, and the run is otherwise the
    same. c6_cache_model_stats: fields[4] = on, L1D bytes, L2 bytes, rows; each row is 8 counts: loads, stores,
    L1D load misses, L1D store misses, L2 load misses, L2 store misses, L2 writebacks of a replaced line, and
-   accesses to memory that is not cached. Call it with capacity 0 for the row count. */
+   accesses to memory that is not cached. A row is for one fetch packet address in one context: `interrupts` gives
+   the CPU interrupt the accesses ran in (the outermost if they nest), 0 for none. Call it with capacity 0 for the
+   row count. */
 int c6_cache_model(void *machine, uint32_t enabled);
-int c6_cache_model_stats(void *machine, uint32_t *pcs, uint64_t *rows, uint32_t capacity, uint64_t *fields);
+int c6_cache_model_stats(void *machine, uint32_t *pcs, uint32_t *interrupts, uint64_t *rows, uint32_t capacity, uint64_t *fields);
 /* Timer64P1 as the watchdog. fields[9]: state (0 not in watchdog mode, 1 initial, 2 pre-active, 3 active,
    4 service: A5C6 written and DA7E awaited, 5 timed out), services (A5C6 then DA7E while active), the cycle of the
    last one (or of becoming active), the counter now, the period, writes ignored under write protection, whether

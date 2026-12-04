@@ -54,7 +54,7 @@ class CPU:
             "breakpoint": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32]),
             "stop_at": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint64]),
             "cache_model": (C.c_int, [C.c_void_p, C.c_uint32]),
-            "cache_model_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint32), C.POINTER(C.c_uint64), C.c_uint32, C.POINTER(C.c_uint64)]),
+            "cache_model_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.POINTER(C.c_uint64), C.c_uint32, C.POINTER(C.c_uint64)]),
             "watchdog_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "enable_board": (C.c_int, [C.c_void_p]),
             "enable_board_profile": (C.c_int, [C.c_void_p, C.c_uint32]),
@@ -476,15 +476,17 @@ class CPU:
         self.checked(self.lib.c6_cache_model(self.handle, bool(enabled)))
 
     def cache_model_stats(self):
-        """`rows`: one dict per fetch packet address (`pc`) with the counts in CACHE_COUNTS; `total` their sum."""
+        """`rows`: one dict per fetch packet address (`pc`) and context (`interrupt`: the CPU interrupt the accesses
+        ran in, the outermost if they nest, or 0 outside any) with the counts in CACHE_COUNTS; `total` their sum."""
         self.ensure_open()
         fields = (C.c_uint64 * 4)()
-        self.checked(self.lib.c6_cache_model_stats(self.handle, None, None, 0, fields))
+        self.checked(self.lib.c6_cache_model_stats(self.handle, None, None, None, 0, fields))
         count = fields[3]
-        pcs = (C.c_uint32 * max(count, 1))(); values = (C.c_uint64 * (8 * max(count, 1)))()
-        self.checked(self.lib.c6_cache_model_stats(self.handle, pcs, values, count, fields))
-        rows = [dict(zip(self.CACHE_COUNTS, values[index * 8:index * 8 + 8]), pc=pcs[index]) for index in range(count)]
-        rows.sort(key=lambda row: row["pc"])
+        pcs = (C.c_uint32 * max(count, 1))(); contexts = (C.c_uint32 * max(count, 1))(); values = (C.c_uint64 * (8 * max(count, 1)))()
+        self.checked(self.lib.c6_cache_model_stats(self.handle, pcs, contexts, values, count, fields))
+        rows = [dict(zip(self.CACHE_COUNTS, values[index * 8:index * 8 + 8]), pc=pcs[index], interrupt=contexts[index])
+                for index in range(count)]
+        rows.sort(key=lambda row: (row["pc"], row["interrupt"]))
         return dict(enabled=bool(fields[0]), l1d_bytes=fields[1], l2_bytes=fields[2], rows=rows,
                     total={name: sum(row[name] for row in rows) for name in self.CACHE_COUNTS})
 

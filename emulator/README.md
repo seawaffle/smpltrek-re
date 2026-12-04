@@ -1729,6 +1729,41 @@ STRATA's own figures for that function are 8.48 and 0.53 (its replay of the one 
 host engine under cachegrind). The next functions here are its long delay (0.47) and classic reverb (0.43).
 The peak audio load was the same in both runs (144,062 and 144,064 cycles), as it must be with no cost charged.
 
+### Counts by interrupt, and an estimate of the unit's load (2026-12-04)
+
+Each row of `cache_model_stats()` now carries `interrupt`: the CPU interrupt the accesses ran in (the outermost
+if they nest), or 0 outside any. `cache_report.by_function(rows, table, interrupt=n)`, `totals(rows, interrupt=n)`
+and `text(..., interrupt=n)` keep to one of them, so the misses of an audio callback can be told from the
+main loop's. A handler that never returns with `B IRP` is not seen to end; nothing here depends on that for
+Enaga or stock.
+
+`cache_report.estimate(counts, costs)` turns counts into the cycles they would add on the chip. **The costs are
+not measured.** `cache_report.ASSUMED_COSTS` is 196 cycles for an L2 miss and for an L2 writeback and 10 for an
+L1D miss served by L2:
+
+- The 196 comes from one unit report: STRATA's HALL added about 40 points of load on a unit, and for that case
+  the model counts 15.8 more trips to DDR a frame (7.84 L2 misses and 7.97 writebacks). 40 points of a 7,750-cycle
+  frame is 3,100 cycles.
+- The 10 is a guess with nothing behind it.
+
+The same STRATA runs as above (simulated), in Enaga's audio interrupt (CPU interrupt 8) alone:
+
+| A frame, in the audio interrupt | rings 64 KiB apart | STRATA's fix |
+|---|---|---|
+| L2 misses | 9.94 | 2.29 |
+| L2 writebacks | 9.00 | 1.21 |
+| L1D misses | 75.3 | 75.2 |
+| Estimated cycles added, at the assumed costs | 4,465 (57.6 points) | 1,438 (18.6 points) |
+| The emulator's own peak load | 29.0 points | 29.0 points |
+
+- The difference between the columns, 39 points, is the unit's 40 by construction: that is where the cost came
+  from. It is not a confirmation.
+- What is new is the right-hand column: with the fix, the estimate puts the unit at about 48 points where the
+  emulator says 29, a factor of 1.6. STRATA's notes give its unit readings as 1.2 to 2.4 times its emulator
+  figures. Over half of those 18.6 points come from L1D misses at the guessed 10 cycles, so the figure moves
+  with that guess.
+- The main loop's misses (interrupt 0) would add 2.9 points and are not part of an audio load.
+
 ## EDMA3_0's queues and transfer controllers; TIM34 (2026-12-04)
 
 - **A transfer goes to the controller its queue names.** A channel's queue is its DMAQNUM field, and Q0's
