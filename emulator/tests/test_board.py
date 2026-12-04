@@ -1647,6 +1647,81 @@ class Board(unittest.TestCase):
         self.assertEqual(asleep[1], awake[1] - asleep[3]["cycles"])       # TSCL fell behind by the time slept
         self.assertGreater(asleep[3]["cycles"], 0.95 * awake[1])
 
+    def uart_dma_receive(self, cpu, base, half):
+        """EDMA3_0 channel 12 (UART1 receive, SPRS590G Table 6-12) reading RBR a byte an event into two halves of a
+        ring at 0x5000. The channel's own set fills the first half and links to a pair of sets that link to each
+        other, one for each half, so the ring goes round for ever."""
+        self.enable_module(cpu, 0x01c10000, 0)
+        cpu.map(0x4000, 8192, 3)
+        for at, destination, link in ((0x4180, 0x5000, 0x4800), (0x4800, 0x5000 + half, 0x4820), (0x4820, 0x5000, 0x4800)):
+            # OPT 0: A-synchronised, incrementing; SRCBIDX 0 keeps the source at RBR, DSTBIDX 1; BCNTRLD = half.
+            words = [0, base, half << 16 | 1, destination, 0x00010000, half << 16 | link, 0, 1]
+            for word, value in enumerate(words):
+                self.put(cpu, 0x01c00000 + at + word * 4, value)
+        self.put(cpu, 0x01c01030, 1 << 12)                # EESR: channel 12
+
+    def test_uart_receive_by_edma_takes_the_panel_stream_with_no_interrupt(self):
+        # SPRUH79C 30.2.9: in the FIFO mode with DMAMODE1 set, a receive event each time the receiver FIFO reaches
+        # its trigger level or times out. Trigger level 1, one byte an event.
+        HALF, MESSAGE = 100, 88698                        # a ring of 200 bytes: not a whole number of 48-byte rounds
+        with self.machine() as cpu:
+            base = self.configure_uart(cpu, loopback=False)
+            self.put(cpu, 0x01800104, 46)                 # UART1 -> CPU interrupt 4, to see that none is raised
+            self.put(cpu, base + 4, 0)                    # no UART interrupt
+            self.put(cpu, base + 8, 0x0f)                 # FIFO on and cleared, DMAMODE1, trigger level 1
+            self.uart_dma_receive(cpu, base, HALF)
+            for channel in range(16): cpu.panel_level(channel, 0x1000 + 0x111 * channel)
+            cpu.panel_stream()
+            cpu.run(100 * MESSAGE + 16000 + 1)            # 100 messages, 300 bytes: the ring wraps
+            order = (0, 4, 3, 7, 11, 13, 10, 14, 15, 2, 1, 5, 9, 6, 8, 12)
+            sent = bytearray()
+            for message in range(100):
+                channel = order[message % 16]; level = 0x1000 + 0x111 * channel
+                sent += bytes([0xb0 | channel, level & 0x7f, level >> 7])
+            ring = bytearray(2 * HALF)
+            for index, byte in enumerate(sent): ring[index % (2 * HALF)] = byte
+            self.assertEqual(cpu.read(0x5000, 2 * HALF), bytes(ring))
+            self.assertEqual(self.get(cpu, base + 0x14) & 3, 0)       # nothing left in the FIFO, no overrun
+            self.assertEqual(self.get(cpu, 0x01800004) & (1 << 14), 0)   # EVTFLAG1: no UART1 interrupt event
+            self.assertEqual(self.get(cpu, 0x01c00300), 0)            # EMR: no event was missed
+            # With DMAMODE1 clear the UART raises no EDMA event (the manual says always to set it).
+            self.put(cpu, base + 8, 0x07)
+            before = cpu.read(0x5000, 2 * HALF)
+            cpu.run(3 * MESSAGE)
+            self.assertEqual(cpu.read(0x5000, 2 * HALF), before)
+            self.assertEqual(self.get(cpu, base + 0x14) & 1, 1)
+
+    def test_uart_dma_events_at_the_trigger_level_the_time_out_and_an_empty_transmitter(self):
+        with self.machine() as cpu:
+            base = self.configure_uart(cpu, loopback=False)
+            self.put(cpu, base + 4, 0)
+            self.put(cpu, base + 8, 0x8f)                 # DMAMODE1, trigger level 8
+            self.enable_module(cpu, 0x01c10000, 0)
+            event = lambda channel: bool(self.get(cpu, 0x01c01000) >> channel & 1)   # ER
+            clear = lambda channel: self.put(cpu, 0x01c01008, 1 << channel)          # ECR
+            cpu.uart_receive(1, bytes(7)); cpu.run(1)
+            self.assertFalse(event(12))
+            cpu.uart_receive(1, b"x"); cpu.run(1)
+            self.assertTrue(event(12))                    # the eighth character: the trigger level is reached
+            clear(12)
+            cpu.uart_receive(1, b"y"); cpu.run(1)
+            self.assertFalse(event(12))                   # above it: no new event
+            self.put(cpu, base + 8, 0x8b)                 # clear the receiver FIFO
+            cpu.uart_receive(1, b"abc"); cpu.run(35199)
+            self.assertFalse(event(12))
+            cpu.run(2)
+            self.assertTrue(event(12))                    # the time-out, four character times after the last
+            clear(12)
+            # Transmit: an event when the last byte leaves the transmitter FIFO for the shift register, and when
+            # UTRST takes the transmitter out of reset.
+            self.put(cpu, base + 0x10, 0x10)              # loopback, so the pins are not needed
+            self.assertFalse(event(13))
+            self.put(cpu, base, 0x55); cpu.run(1)
+            self.assertTrue(event(13))
+            clear(13)
+            self.put(cpu, base + 0x30, 0x2001); self.put(cpu, base + 0x30, 0x6001); cpu.run(1)
+            self.assertTrue(event(13))
+
     def test_panel_stream_sends_every_channel_in_the_units_order_at_the_measured_rate(self):
         # M1 bench D1, D2: 4192-4196 messages a second whether or not a pad is touched, 262 a second on one
         # channel. M2 P1: the channels come in the order 0 4 3 7 B D A E F 2 1 5 9 6 8 C. Even spacing and the

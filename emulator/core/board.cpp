@@ -172,6 +172,8 @@ void Board::enable(unsigned profile) {
                              : index == 1 && (registers[SYSCFG + 0x130] & 0xff000000) == 0x22000000;
         };
         uart[index].interrupt = [this, index] { constexpr unsigned events[] = {38, 46, 61}; event(events[index]); };
+        // EDMA3_0 events (SPRS590G Table 6-12): UART0 8 and 9, UART1 12 and 13, UART2 30 and 31.
+        uart[index].dma_request = [this, index](bool receive) { constexpr unsigned events[] = {8, 12, 30}; edma.event(events[index] + (receive ? 0 : 1)); };
         uart_sent[index].count = 0;
         uart[index].transmitted = [this, index](uint8_t byte, uint64_t cycle) { // disconnected, silent peer profile
             auto &sent = uart_sent[index]; size_t at = sent.count++ % sent.bytes.size();

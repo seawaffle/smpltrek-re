@@ -1652,7 +1652,19 @@ No USB0 access happens with the module off in any other phase.
   time the timer runs out: Table 30-11 says the data-ready interrupt "is asserted again".
 - Who it changes: a firmware with a trigger level above 1, at the tail of a burst. Stock and Enaga use a
   level of 1 and drain the FIFO in their handlers, so their runs are unchanged (the full suite passes).
-- The UART's DMA events (30.2.9) are still not modelled.
+
+**EDMA events (2026-12-04).** From SPRUH79C 30.2.9 and the data sheet's event table (SPRS590G Table 6-12:
+UART0 8 and 9, UART1 12 and 13, UART2 30 and 31), in the FIFO mode with FCR's DMAMODE1 set:
+
+- **Receive:** an event when the receiver FIFO's level reaches the trigger level, and when the receiver times
+  out. It does not depend on IER.
+- **Transmit:** an event when the last byte leaves the transmitter FIFO for the shift register, and when UTRST
+  takes the transmitter out of reset.
+- A PaRAM set whose source stays at RBR (SRCBIDX 0) drains the FIFO a byte an event at trigger level 1.
+  `tests/test_board.py` receives the panel MCU's stream that way into a ring of two linked sets, with the
+  UART's interrupt off, and loses nothing.
+- Not modelled: the manual's "not asserted if the data at the top of the receiver FIFO is erroneous" (the model
+  has no per-character errors).
 
 **Stopping at an event.** `cpu.run_until(cycles, interrupt=n)` runs to the next entry to CPU interrupt *n*,
 and `cpu.run_until(cycles, edma=c)` to the next completion of EDMA3_0 channel *c* (a transfer that takes the
@@ -1769,6 +1781,7 @@ differently. Each needs the unit to settle.
 | An EXCEP edge is latched in `EFR.EXF` while `XEN` or `NMIE` is clear, and taken when they are set | SPRUFE8B 6.3.2 lists the flag and the enables as separate conditions; not stated outright ([External exceptions](#external-exceptions-2026-11-30)) | firmware that routes an event to EXCEP (Enaga) |
 | At or above the trigger level a UART's receiver time-out raises its event again, and IIR reads data-ready | SPRUH79C Table 30-11: "the interrupt is asserted again"; how that reaches the interrupt controller is not stated ([UART receiver time-out](#uart-receiver-time-out-and-stopping-at-an-event-2026-12-04)) | a firmware that leaves the FIFO at its trigger level for four character times; none seen |
 | After a megamodule power-down (`IDLE` with MEGPD set) TSCL goes on counting from where it stopped, with no write to TSCL needed, and the interrupt that wakes it is taken with the usual delay | SPRUFE8B 2.9.14.3 says counting is disabled while the CPU is fully powered down, not what the count is afterwards; SPRUFK5A 9.2.5 gives no wake-up time ([Megamodule power-down](#megamodule-power-down-at-idle-2026-12-04)) | a firmware that sets MEGPD: its TSCL after a sleep, and its interrupt latency out of one |
+| A UART raises EDMA events only with FCR's DMAMODE1 set, and a receive event only when the FIFO's level rises to the trigger level (not again while it stays at or above it) | SPRUH79C 30.2.9 says "every time the trigger level is reached" and 30.3.5 says always to write DMAMODE1 = 1; what the chip does with it clear is not stated. Stock writes it 0 and uses interrupts | a firmware that takes UART data by EDMA with DMAMODE1 clear, or whose transfer leaves bytes in the FIFO |
 | A period written to a running timer applies at once | the unit kept its period through 4,096 writes (M3 N4); when it takes one up is not known | none of the stock images in the stock checks; the diagnostic image's N4 |
 | The delay from an interrupt's request to its handler follows the core's own rule | on the unit it varies with the loop position by up to five cycles in another pattern (M3 N3: a repeat of six where the core gives five); period and loop length agree | code that depends on the exact cycle of an interrupt |
 | `EVTFLAG0`-`3` hold only events the models raise | the unit showed `0000011B`, `21000010`, `00000000`, `94000001` under the diagnostic image, here `0`, `00000010`, `0`, `0`; which are left by the boot loader is not known | code that polls event flags |
