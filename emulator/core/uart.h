@@ -11,10 +11,15 @@ class Uart {
     std::deque<uint8_t> rx, tx;
     std::optional<uint8_t> shifting;
     uint64_t deadline = UINT64_MAX;
+    // Receiver time-out (SPRUH79C 30.2.5.3.1): due four character times after the latest character in or out of the
+    // receiver FIFO while it holds one; UINT64_MAX while the timer is stopped.
+    uint64_t timeout_at = UINT64_MAX;
     uint32_t line_errors = 0;
-    bool interrupt_high = false, thre_pending = true;
+    bool interrupt_high = false, thre_pending = true, timed_out = false;
     uint32_t cause() const;
+    unsigned trigger() const;
     void refresh();
+    void touch(uint64_t cycle);
     void start(uint64_t cycle);
 public:
     std::function<bool()> pins_ready;
@@ -24,13 +29,14 @@ public:
     void reset();
     void advance(uint64_t cycle);
     // False if the receiver is held in reset and the character is lost unseen.
-    bool receive(uint8_t value);
+    // The cycle is the one the character's last stop bit ends at.
+    bool receive(uint8_t value, uint64_t cycle);
     uint64_t overruns = 0; // characters lost to a full receiver since reset; LSR OE is cleared by reading
     size_t received() const { return rx.size(); }
     uint32_t line_status_errors() const { return line_errors; }
     uint32_t read(uint32_t offset, uint64_t cycle);
     void write(uint32_t offset, uint32_t value, uint64_t cycle);
-    uint64_t next_event() const { return deadline; }
+    uint64_t next_event() const { return deadline < timeout_at ? deadline : timeout_at; }
     // Cycles one character takes at the programmed divisor and format; 0 before a divisor is set.
     uint64_t character_cycles() const {
         uint32_t divisor = (regs[8] & 255) | ((regs[9] & 255) << 8), lcr = regs[3];

@@ -18,6 +18,7 @@ class Edma {
 public:
     std::function<void(uint32_t, uint32_t, uint32_t)> copy;
     std::function<void()> interrupt;
+    std::function<void(unsigned)> completed; // a channel's PaRAM set ran out (CCNT reached 0)
     uint32_t read(uint32_t offset);
     void write(uint32_t offset, uint32_t value);
     void event(unsigned channel);

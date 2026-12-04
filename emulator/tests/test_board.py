@@ -1397,6 +1397,140 @@ class Board(unittest.TestCase):
             cpu.uart_receive(1, b"z")
             self.assertEqual(self.get(cpu, base + 0x14) & 1, 0)
 
+    def test_uart_receiver_time_out(self):
+        # SPRUH79C 30.2.5.3.1 and Tables 30-4, 30-11. Divisor 25, 16x, 8 data bits: a bit is 800 cycles and four
+        # character times are 44 bits whatever the parity and stop bits, 35,200 cycles.
+        TIMEOUT, EVENT = 35200, 1 << 14               # UART1 is event 46: EVTFLAG1 bit 14
+        def flag(cpu, clear=False):
+            value = self.get(cpu, 0x01800004) & EVENT
+            if clear: self.put(cpu, 0x01800044, EVENT)
+            return bool(value)
+        with self.machine() as cpu:
+            base = self.configure_uart(cpu, loopback=False)
+            self.put(cpu, base + 8, 0x81)             # trigger level 8
+            self.put(cpu, base + 4, 1)                # ERBI
+            cpu.uart_receive(1, b"abc")
+            cpu.run(TIMEOUT - 1)
+            self.assertEqual((self.get(cpu, base + 8), flag(cpu)), (0xc1, False))
+            cpu.run(1)
+            self.assertEqual((self.get(cpu, base + 8), flag(cpu, clear=True)), (0xcc, True))
+            cpu.run(3 * TIMEOUT)                      # one interrupt, not one every four character times
+            self.assertEqual((self.get(cpu, base + 8), flag(cpu)), (0xcc, False))
+            # Reading a character clears it and starts the timer again, as does a character arriving.
+            self.assertEqual((self.get(cpu, base), self.get(cpu, base + 8)), (ord("a"), 0xc1))
+            cpu.run(TIMEOUT - 1)
+            self.assertEqual(self.get(cpu, base + 8), 0xc1)
+            cpu.run(1)
+            self.assertEqual((self.get(cpu, base + 8), flag(cpu, clear=True)), (0xcc, True))
+            cpu.uart_receive(1, b"d")
+            self.assertEqual(self.get(cpu, base + 8), 0xc1)
+            cpu.run(TIMEOUT - 1)
+            self.assertEqual((self.get(cpu, base + 8), flag(cpu)), (0xc1, False))
+            cpu.run(1)
+            self.assertEqual((self.get(cpu, base + 8), flag(cpu, clear=True)), (0xcc, True))
+            # An empty FIFO never times out.
+            self.assertEqual([self.get(cpu, base) for _ in range(3)], [ord("b"), ord("c"), ord("d")])
+            cpu.run(2 * TIMEOUT)
+            self.assertEqual((self.get(cpu, base + 8), flag(cpu)), (0xc1, False))
+            # Clearing the receiver FIFO or holding the receiver in reset clears it.
+            for clear in (lambda: self.put(cpu, base + 8, 0x83), lambda: self.put(cpu, base + 0x30, 0x4001)):
+                cpu.uart_receive(1, b"e")
+                cpu.run(TIMEOUT)
+                self.assertEqual(self.get(cpu, base + 8), 0xcc)
+                clear()
+                self.assertEqual(self.get(cpu, base + 8), 0xc1)
+                self.put(cpu, base + 0x30, 0x6001)
+                flag(cpu, clear=True)
+            # Seven-bit characters: 40 bit times.
+            self.put(cpu, base + 0xc, 2)
+            cpu.uart_receive(1, b"f")
+            cpu.run(40 * 800 - 1)
+            self.assertEqual(self.get(cpu, base + 8), 0xc1)
+            cpu.run(1)
+            self.assertEqual(self.get(cpu, base + 8), 0xcc)
+            self.put(cpu, base + 0xc, 3); self.put(cpu, base + 8, 0x83); flag(cpu, clear=True)
+            # At the trigger level IIR goes on reading data-ready, and the interrupt is asserted again.
+            cpu.uart_receive(1, bytes(8))
+            cpu.run(1)
+            self.assertEqual((self.get(cpu, base + 8), flag(cpu, clear=True)), (0xc4, True))
+            cpu.run(TIMEOUT - 2)
+            self.assertFalse(flag(cpu))
+            cpu.run(1)
+            self.assertEqual((self.get(cpu, base + 8), flag(cpu, clear=True)), (0xc4, True))
+            # Without ERBI nothing is recorded in IIR; outside the FIFO mode there is no time-out.
+            self.put(cpu, base + 8, 0x83); self.put(cpu, base + 4, 0)
+            cpu.uart_receive(1, b"g")
+            cpu.run(2 * TIMEOUT)
+            self.assertEqual((self.get(cpu, base + 8), flag(cpu)), (0xc1, False))
+            self.put(cpu, base + 8, 0); self.put(cpu, base + 4, 1); flag(cpu, clear=True)
+            cpu.uart_receive(1, b"h")
+            cpu.run(2 * TIMEOUT)
+            self.assertEqual(self.get(cpu, base + 8), 4)
+
+    def test_uart_time_out_delivers_the_tail_of_the_panel_stream(self):
+        # Trigger level 8 and a stream that stops after 3 bytes: the bytes come at a character time each (8,000
+        # cycles here), and the time-out is four character times of 11 bits after the last.
+        with self.machine() as cpu:
+            base = self.configure_uart(cpu, loopback=False)
+            self.put(cpu, base + 8, 0x81); self.put(cpu, base + 4, 1)
+            start = cpu.state()["cycles"]
+            cpu.panel_stream()
+            cpu.run(88698 + 16000)                    # the first message has arrived
+            cpu.panel_stream(False)
+            self.assertEqual(self.get(cpu, base + 8), 0xc1)
+            cpu.run(start + 88698 + 16000 + 35200 - cpu.state()["cycles"] - 1)
+            self.assertEqual(self.get(cpu, base + 8), 0xc1)
+            cpu.run(1)
+            self.assertEqual(self.get(cpu, base + 8), 0xcc)
+            self.assertEqual([self.get(cpu, base) for _ in range(3)], [0xb0, 0, 0])
+
+    def test_run_until_stops_at_an_interrupt_entry_or_an_edma_completion(self):
+        with self.machine() as cpu:
+            cpu.map(0x2000, 4096, 7)
+            self.install_handler(cpu, 4)
+            cpu.set_register("istp", 0x2000); cpu.set_register("ier", 0x12); cpu.set_register("csr", 0x101)
+            self.put(cpu, 0x01800104, 4)              # TIMER64P0's low half -> CPU interrupt 4
+            self.put(cpu, 0x01c20018, 1000); self.put(cpu, 0x01c20024, 5); self.put(cpu, 0x01c20020, 0x80)
+            with self.assertRaisesRegex(ValueError, "one of"):
+                cpu.run_until(10)
+            with self.assertRaisesRegex(ValueError, "invalid stop"):
+                cpu.run_until(10, interrupt=3)
+            with self.assertRaisesRegex(ValueError, "invalid stop"):
+                cpu.run_until(10, edma=32)
+            first = cpu.run_until(100000, interrupt=4)
+            self.assertEqual((first["status"], first["interrupt_count"]), ("stopped", 1))
+            third = cpu.run_until(100000, interrupt=4, count=2)
+            self.assertEqual((third["status"], third["interrupt_count"]), ("stopped", 3))
+            self.assertIn(third["cycles"] - first["cycles"], (31030, 31031))  # two periods of 1001 counts at 24 MHz, 15.5 cycles each
+            # The event not coming is the budget running out, and leaves no stop behind.
+            short = cpu.run_until(100, interrupt=5)
+            self.assertEqual((short["status"], short["cycles"]), ("budget", third["cycles"] + 100))
+            self.assertEqual(cpu.run(4000)["status"], "budget")
+            # The same run with and without the stops reaches the same state.
+            end = cpu.state()
+        with self.machine() as cpu:
+            cpu.map(0x2000, 4096, 7)
+            self.install_handler(cpu, 4)
+            cpu.set_register("istp", 0x2000); cpu.set_register("ier", 0x12); cpu.set_register("csr", 0x101)
+            self.put(cpu, 0x01800104, 4)
+            self.put(cpu, 0x01c20018, 1000); self.put(cpu, 0x01c20024, 5); self.put(cpu, 0x01c20020, 0x80)
+            cpu.run(end["cycles"] - cpu.state()["cycles"])
+            self.assertEqual(cpu.state(), end)
+        with self.machine() as cpu:
+            self.enable_module(cpu, 0x01c10000, 0)
+            cpu.map(0x4000, 8192, 3)
+            cpu.write(0x4000, struct.pack("<4I", 10, 20, 30, 40))
+            # Channel 2, A-synchronised, 4 words: the fourth trigger completes it. The timer's event is not used
+            # here; each trigger is a write to ESR.
+            for index, value in enumerate([0, 0x4000, 0x00040004, 0x5000, 0x00040004, 0xffff, 0, 1]):
+                self.put(cpu, 0x01c04040 + index * 4, value)
+            for trigger in range(4):
+                self.put(cpu, 0x01c01010, 1 << 2)
+                state = cpu.run_until(50, edma=2)
+                self.assertEqual(state["status"], "stopped" if trigger == 3 else "budget")
+            self.assertEqual(cpu.read(0x5000, 16), struct.pack("<4I", 10, 20, 30, 40))
+            self.assertEqual(cpu.run_until(50, edma=2)["status"], "budget")
+
     def test_panel_stream_sends_every_channel_in_the_units_order_at_the_measured_rate(self):
         # M1 bench D1, D2: 4192-4196 messages a second whether or not a pad is touched, 262 a second on one
         # channel. M2 P1: the channels come in the order 0 4 3 7 B D A E F 2 1 5 9 6 8 C. Even spacing and the

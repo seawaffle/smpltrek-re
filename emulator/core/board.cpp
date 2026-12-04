@@ -93,6 +93,9 @@ void Board::enable(unsigned profile) {
     edma = Edma{};
     edma.copy = [this](uint32_t src, uint32_t dst, uint32_t size) { dma_copy(src, dst, size); };
     edma.interrupt = [this] { event(8); };
+    edma.completed = [this](unsigned channel) {
+        if (stop_at.kind == 2 && stop_at.number == channel && stop_at.remaining && !--stop_at.remaining) stop_at.hit = true;
+    };
     mmcsd.reset();
     mmcsd.pins_ready = [this] { return (registers[SYSCFG + 0x148] & 0xffffff) == 0x222222; };
     mmcsd.dma_request = [this](bool receive) { edma.event(receive ? 16 : 17); };
@@ -173,7 +176,7 @@ void Board::enable(unsigned profile) {
         uart[index].transmitted = [this, index](uint8_t byte, uint64_t cycle) { // disconnected, silent peer profile
             auto &sent = uart_sent[index]; size_t at = sent.count++ % sent.bytes.size();
             sent.bytes[at] = byte; sent.cycles[at] = cycle;
-            if (index == 0 && midi.loopback) { uart[0].receive(byte) ? midi.looped++ : midi.ignored++; }
+            if (index == 0 && midi.loopback) { uart[0].receive(byte, cycle) ? midi.looped++ : midi.ignored++; }
         };
     }
     midi = MidiIn{};
@@ -288,10 +291,10 @@ bool Board::device(uint32_t address, uint32_t size) const {
     for (auto base : UART) if (address >= base && uint64_t(address) + size <= base + 0x38) return true;
     return false;
 }
-void Board::uart_receive(unsigned index, uint8_t byte) {
+void Board::uart_receive(unsigned index, uint8_t byte, uint64_t now) {
     if (!enabled || index >= UART.size()) throw std::runtime_error("invalid UART index");
     if (index == 1 && panel.enabled) throw std::runtime_error("UART1 input comes from the panel stream while it is on");
-    uart[index].receive(byte);
+    uart[index].receive(byte, now);
     deadline = 0;
 }
 uint64_t Board::midi_character() const {
@@ -440,8 +443,8 @@ void Board::complete_psc(unsigned index) {
 // the modules the model only stores registers for (GPIO, the EDMA transfer controllers).
 void Board::module_reset(unsigned index, unsigned module) {
     if (index == 0 && module == 0) {
-        auto copy = std::move(edma.copy); auto interrupt = std::move(edma.interrupt);
-        edma = Edma{}; edma.copy = std::move(copy); edma.interrupt = std::move(interrupt);
+        auto copy = std::move(edma.copy); auto interrupt = std::move(edma.interrupt); auto completed = std::move(edma.completed);
+        edma = Edma{}; edma.copy = std::move(copy); edma.interrupt = std::move(interrupt); edma.completed = std::move(completed);
     } else if (index == 0 && module == 4) {
         if (selected_flash >= 0) { flash[selected_flash].deselect(0); selected_flash = -1; }
         spi[0].reset();
@@ -628,7 +631,7 @@ void Board::advance(uint64_t cycle) {
     while (cycle >= panel.next) {
         unsigned channel = PanelStream::ORDER[panel.position / 3], part = panel.position % 3;
         if (!part) panel.sending = panel.levels[channel];
-        uart[1].receive(uint8_t(part == 0 ? 0xb0 | channel : part == 1 ? panel.sending & 0x7f : panel.sending >> 7));
+        uart[1].receive(uint8_t(part == 0 ? 0xb0 | channel : part == 1 ? panel.sending & 0x7f : panel.sending >> 7), panel.next);
         if (part == 2) { panel.messages++; panel.next = panel.message_start += PanelStream::MESSAGE_CYCLES; }
         else panel.next += std::min<uint64_t>(std::max<uint64_t>(uart[1].character_cycles(), 1), PanelStream::MESSAGE_CYCLES / 3);
         panel.position = (panel.position + 1) % 48;
@@ -639,7 +642,7 @@ void Board::advance(uint64_t cycle) {
     }
     while (cycle >= midi.next) {
         uint8_t byte = midi.queue.front(); midi.queue.pop_front();
-        uart[0].receive(byte) ? midi.delivered++ : midi.ignored++;
+        uart[0].receive(byte, midi.next) ? midi.delivered++ : midi.ignored++;
         midi.next = midi.queue.empty() ? UINT64_MAX : midi.next + midi_character();
     }
     for (auto &controller : uart) controller.advance(cycle);

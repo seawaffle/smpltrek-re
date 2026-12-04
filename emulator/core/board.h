@@ -132,6 +132,9 @@ public:
     // only the 0 to 1 transition, so a second unmasked event while the line is high raises nothing new.
     static constexpr uint32_t EXCEP_PENDING = 2;
     uint32_t pending_interrupts = 0;
+    // c6_stop_at: end the run after `remaining` more entries to CPU interrupt `number` (kind 1) or completions of
+    // EDMA channel `number` (kind 2). kind 0 is off.
+    struct StopAt { uint32_t kind = 0, number = 0; uint64_t remaining = 0; bool hit = false; } stop_at;
     bool excep_line = false;
     void excep_update();
     // profile: 0 the stock SYSTEM hand-off, 1 that with the GPIO clock on, 2 a power-on as the boot ROM leaves it.
@@ -149,7 +152,7 @@ public:
     BoardAccess access(uint64_t sequence) const;
     void gpio_input(unsigned bank, unsigned pin, bool high);
     void key_input(unsigned key, bool down);
-    void uart_receive(unsigned index, uint8_t byte);
+    void uart_receive(unsigned index, uint8_t byte, uint64_t now);
     // Optional peer on UART1: the panel MCU's analogue reports. On the unit it sends them all the
     // time, touched or not: 4192-4196 messages a second, one channel 262 times a second (M1 bench
     // D1, D2; M2 P1, P4), 16 channels in the fixed order of ORDER (M2 P1), pads held or not. Not as the
