@@ -146,6 +146,9 @@ fault. Missing instructions and unmapped MMIO stop with the PC, instruction and 
   CSR and IER, `DINT`, `RINT` and `ROTL`. `c6_micro(machine, 0)` turns the lean path off, so that
   the two can be compared. Wholly ordinary RAM pages are reached through direct tables;
   device, partial and unmapped pages keep the checked path. Delayed results use a ring by due cycle.
+- `c6_stop_at` ends a run with `C6_STOPPED` at the *n*-th entry to a CPU interrupt or the *n*-th completion
+  of an EDMA3_0 channel (a transfer taking its CCNT to 0), so a host can act on a chosen audio block
+  whatever the firmware. It is one-shot, and the recurrence fast-forward is off while one is set.
 - `c6_uart_sent` returns the bytes a UART finished transmitting (the most recent 4,096) and
   `c6_uart_sent_cycles` the cycle each one's last stop bit ended at. The peer stays silent; this only
   observes, for example, stock's panel LED commands on UART1 or MIDI clock on UART0.
@@ -433,7 +436,10 @@ effects and receive/transmit interrupts. The peer is silent until bytes are expl
 (`c6_uart_receive`, all at once, or on UART0 `c6_midi_in`, a character time apart),
 or, on UART1, until `c6_panel_stream` turns on the panel MCU's continuous analogue reports (rate
 and channel order as measured in device sessions M1 and M2; even spacing and idle level 0 are
-assumptions; see the emulator README). Other panel MCU messages (`A1`), receive timeout and modem
+assumptions; see the emulator README). In the FIFO mode the receiver time-out is modelled (SPRUH79C
+30.2.5.3.1): four character times after the latest character into or out of a receiver FIFO that
+holds one, IIR reads `0xC` if ERBI is set and the level is under the trigger level; a read of RBR, a
+new character, a FIFO clear or URRST clears it. Other panel MCU messages (`A1`), DMA events and modem
 support are not modelled. The configuration
 plane stays accessible with the PSC functional clock disabled, because the stock driver disables
 PWREMU before enabling that clock. This is a model assumption; shifting requires the clock.

@@ -64,6 +64,7 @@ void Edma::transfer(unsigned channel) {
         p[1] += uint32_t(sx); p[3] += uint32_t(dx); p[2] = acnt | ((bcnt - 1) << 16);
     }
     if (!ccnt) {
+        if (completed) completed(channel);
         uint32_t link = p[5] & 0xffff;
         if (link != 0xffff) {
             if (link < 0x4000 || link >= 0x5000 || (link & 31)) throw std::runtime_error("invalid EDMA PaRAM link");

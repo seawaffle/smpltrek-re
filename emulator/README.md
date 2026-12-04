@@ -1625,6 +1625,33 @@ The stock 3.2.174, through every phase of `stock_register_capture.py`, makes two
 
 No USB0 access happens with the module off in any other phase.
 
+## UART receiver time-out, and stopping at an event (2026-12-04)
+
+**Receiver time-out.** UART0, UART1 and UART2 now raise the 16550's character time-out, from SPRUH79C
+30.2.5.3.1 and Tables 30-4 and 30-11. Nothing here was measured on a unit.
+
+- It occurs in the FIFO mode when the receiver FIFO holds at least one character and four character times
+  have passed since the latest character went in or was read out. A character time is the word length plus
+  three bit times whatever the parity and stop bit settings (Table 30-4): 44 bit times for 8-bit words.
+- With ERBI set and the FIFO under its trigger level, IIR reads `0xC` and the UART's event is raised once.
+- A read of RBR, a new character, clearing the receiver FIFO or URRST = 0 clears it and restarts the timer.
+- At or above the trigger level IIR goes on reading data-ready (`4`), and the event is raised again each
+  time the timer runs out: Table 30-11 says the data-ready interrupt "is asserted again".
+- Who it changes: a firmware with a trigger level above 1, at the tail of a burst. Stock and Enaga use a
+  level of 1 and drain the FIFO in their handlers, so their runs are unchanged (the full suite passes).
+- The UART's DMA events (30.2.9) are still not modelled.
+
+**Stopping at an event.** `cpu.run_until(cycles, interrupt=n)` runs to the next entry to CPU interrupt *n*,
+and `cpu.run_until(cycles, edma=c)` to the next completion of EDMA3_0 channel *c* (a transfer that takes the
+channel's CCNT to 0, the moment a completion interrupt is posted if TCINTEN is set). `count=k` asks for the
+*k*-th. The state returned has status `stopped`, or `budget` if the event did not come in `cycles`.
+
+- An interrupt entry stops one cycle after the interrupt is taken, 8 cycles before the first instruction at
+  its vector, so an input injected there is seen by that handler.
+- It needs no address from the firmware, unlike a breakpoint at the handler.
+- The recurrence fast-forward is off during such a run, so the stop is at the event's own cycle. A run with
+  stops reaches the same state as one without (`tests/test_board.py`).
+
 ## Backlog
 
 - **Panel MCU stream cost and detail.** The stream above costs about 40% of speed. What is left
@@ -1658,6 +1685,7 @@ differently. Each needs the unit to settle.
 | Held load data starts at 0 when an image starts | the boot loader's last loads would really be there | the first low read of an image, if before its own loads |
 | A watchdog reset switches the unit off; the watchdog counts only once active and with `ENAMODE12` set; `TGCR` and `TCR` are write-protected while it is active | SPRUH79C 29.1.6 is silent on the last three; the power hold is GP4[11], an input after a chip reset ([Hardware watchdog](#hardware-watchdog-2026-11-30)) | firmware that arms TIMER64P1's watchdog (Enaga) |
 | An EXCEP edge is latched in `EFR.EXF` while `XEN` or `NMIE` is clear, and taken when they are set | SPRUFE8B 6.3.2 lists the flag and the enables as separate conditions; not stated outright ([External exceptions](#external-exceptions-2026-11-30)) | firmware that routes an event to EXCEP (Enaga) |
+| At or above the trigger level a UART's receiver time-out raises its event again, and IIR reads data-ready | SPRUH79C Table 30-11: "the interrupt is asserted again"; how that reaches the interrupt controller is not stated ([UART receiver time-out](#uart-receiver-time-out-and-stopping-at-an-event-2026-12-04)) | a firmware that leaves the FIFO at its trigger level for four character times; none seen |
 | A period written to a running timer applies at once | the unit kept its period through 4,096 writes (M3 N4); when it takes one up is not known | none of the stock images in the stock checks; the diagnostic image's N4 |
 | The delay from an interrupt's request to its handler follows the core's own rule | on the unit it varies with the loop position by up to five cycles in another pattern (M3 N3: a repeat of six where the core gives five); period and loop length agree | code that depends on the exact cycle of an interrupt |
 | `EVTFLAG0`-`3` hold only events the models raise | the unit showed `0000011B`, `21000010`, `00000000`, `94000001` under the diagnostic image, here `0`, `00000010`, `0`, `0`; which are left by the boot loader is not known | code that polls event flags |

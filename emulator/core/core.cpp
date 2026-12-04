@@ -2697,6 +2697,8 @@ public:
         irq_writes.push_back({cycles + 2, 0, 1u << number});
         interrupt_target = (regs[71] & ~1023u) + number * 32;
         interrupt_due = cycles + 9; interrupt_count++;
+        if (auto &stop = board.stop_at; stop.kind == 1 && stop.number == number && stop.remaining && !--stop.remaining) [[unlikely]]
+            stop.hit = true;
         return true;
     }
     template <bool Profile> bool advance_wait(uint64_t end) {
@@ -2731,8 +2733,9 @@ public:
         if (budget > std::numeric_limits<uint64_t>::max() - cycles) throw std::runtime_error("cycle budget overflow");
         uint64_t end = cycles + budget;
         recur.stop(); recur.run_end = end;
-        recur.active = recur.enabled && !Profile;
+        recur.active = recur.enabled && !Profile && !board.stop_at.kind;
         while (cycles < end) {
+            if (board.stop_at.hit) [[unlikely]] break;
             [[maybe_unused]] uint64_t previous_packets = packets;
             [[maybe_unused]] bool was_draining = !draining.empty();
             [[maybe_unused]] uint32_t issue_pc = pc;
@@ -2836,6 +2839,7 @@ public:
             tick();
             if (status == C6_RETURNED) break;
         }
+        if (board.stop_at.hit && status == C6_BUDGET) { board.stop_at = {}; status = C6_STOPPED; }
         return status;
     }
     uint32_t run(uint64_t budget) { return guest_profile.enabled ? run_impl<true>(budget) : run_impl<false>(budget); }
@@ -2989,6 +2993,14 @@ int c6_breakpoint(void *handle, uint32_t address, uint32_t enabled) {
         m->breakpoint_epoch++;
         m->breakpoint_bits.fill(0);
         for (uint32_t at : m->breakpoints) m->breakpoint_bits[(at >> 1) % 65536 / 64] |= uint64_t(1) << ((at >> 1) % 64);
+    });
+}
+int c6_stop_at(void *handle, uint32_t kind, uint32_t number, uint64_t count) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] {
+        if (kind > 2 || (kind == 1 && (number < 4 || number > 15)) || (kind == 2 && number > 31) || (kind && !count))
+            throw std::runtime_error("invalid stop: CPU interrupt 4..15 or EDMA channel 0..31, and a count of at least 1");
+        m->board.stop_at = {kind, kind ? number : 0, kind ? count : 0, false};
     });
 }
 int c6_enable_board(void *handle) {
@@ -3555,7 +3567,7 @@ int c6_guest_profile_pc(void *handle, uint32_t index, uint64_t *fields) {
 }
 int c6_uart_receive(void *handle, uint32_t index, uint32_t byte) {
     auto m = static_cast<Machine *>(handle);
-    return guarded(m, [&] { m->board.uart_receive(index, uint8_t(byte)); });
+    return guarded(m, [&] { m->board.uart_receive(index, uint8_t(byte), m->cycles); });
 }
 int c6_panel_stream(void *handle, uint32_t enabled) {
     auto m = static_cast<Machine *>(handle);

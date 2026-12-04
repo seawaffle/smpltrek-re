@@ -11,7 +11,7 @@ from ir import Instruction, REGISTER, REGISTERS, State
 READ, WRITE, EXECUTE = 1, 2, 4
 CYCLES_PER_SECOND = 372000000
 RET = 0xDEAD0000
-STATUSES = ("budget", "decode", "returned", "fault", "breakpoint", "watchdog_reset")
+STATUSES = ("budget", "decode", "returned", "fault", "breakpoint", "watchdog_reset", "stopped")
 WATCHDOG_STATES = ("off", "initial", "pre-active", "active", "service", "timeout")
 USB_FRAME_CYCLES = CYCLES_PER_SECOND // 1000
 USB_STATUSES = ("pending", "ok", "stall", "timeout", "disconnected", "error")
@@ -52,6 +52,7 @@ class CPU:
             "run": (C.c_int, [C.c_void_p, C.c_uint64]),
             "decode_address": (C.c_uint32, [C.c_void_p]),
             "breakpoint": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32]),
+            "stop_at": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint64]),
             "watchdog_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "enable_board": (C.c_int, [C.c_void_p]),
             "enable_board_profile": (C.c_int, [C.c_void_p, C.c_uint32]),
@@ -433,6 +434,25 @@ class CPU:
     def breakpoint(self, address, enabled=True):
         self.ensure_open()
         self.checked(self.lib.c6_breakpoint(self.handle, self.address(address), bool(enabled)))
+
+    def run_until(self, cycles, *, interrupt=None, edma=None, count=1):
+        """Run until the `count`-th entry to CPU interrupt `interrupt` (4..15) or the `count`-th completion of
+        EDMA3_0 channel `edma` (a transfer taking its CCNT to 0), for at most `cycles`. Returns the state, with
+        status "stopped" at the event and "budget" if it did not come; `cycles` there is where to act.
+
+        An interrupt entry stops the cycle after the interrupt is taken, 8 cycles before the first instruction at
+        its vector. A completion stops in the cycle its transfer was made in, or the next."""
+        self.ensure_open()
+        if (interrupt is None) == (edma is None):
+            raise ValueError("give one of interrupt= and edma=")
+        number = interrupt if edma is None else edma
+        if type(number) is not int or type(count) is not int or count < 1:
+            raise ValueError("expected an integer interrupt or channel and a count of at least 1")
+        self.checked(self.lib.c6_stop_at(self.handle, 1 if edma is None else 2, number, count))
+        try:
+            return self.run(cycles)
+        finally:
+            self.lib.c6_stop_at(self.handle, 0, 0, 0)
 
     def enable_board(self, profile=0):
         self.ensure_open()
