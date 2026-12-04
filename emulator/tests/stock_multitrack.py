@@ -20,6 +20,12 @@ tests/fixtures/stock_multitrack.json: frames, the saved project file, the last 0
 traffic, the known stop and step 4's low read and frame. `--record` rewrites the fixture; `--blocks` runs all four steps with
 compiled blocks against the interpreter's saved result. Playback speed is printed, not compared.
 
+The saved project file depends on a timing race inside the stock firmware (simulated, 2026-12-03): the second kit's
+path is saved as browsed (`SmplTrek/Preset/Kit/Trap Kit.stk`, the fixture's form) or relative to the project
+(`../../../Preset/Kit/Trap Kit.stk`), depending on whether the PATTERN turn makes the firmware load the kit again,
+and a shift of 3 ms in when the encoder turns land flips it. A change to the emulator's timing can therefore change
+the project file without anything being wrong; the check says so when that is what it sees.
+
 Requires explicit --conditional (the logged reserved low-store assumption).
 """
 import argparse
@@ -41,6 +47,12 @@ from project_card import MS, preset_files
 from stock import Stock
 
 EXPECTED = Path(__file__).resolve().parent / "fixtures/stock_multitrack.json"
+
+
+def kit_path_note(form):
+    return (f"the second kit's path was saved in the {form} form, not the fixture's browsed form: the stock firmware's own "
+            "timing race (this file's description), so look for a timing change in the emulator before a fault in the "
+            "firmware's logic; if the new timing is right, --record a new fixture")
 UP, RIGHT, FUNC, PROJECT, PLAY, OK, LEFT, DOWN, REC, CLR = 17, 18, 19, 20, 22, 23, 24, 25, 26, 30
 STEP5, STEP9 = 36, 40
 KIT, PATTERN = 2, 3                                    # encoders C and D in the KIT pop-up
@@ -181,6 +193,7 @@ def main(argv=None):
     args.output.mkdir(parents=True, exist_ok=True)
     files, flash = preset_files()
     problems = []
+    kit_form = "browsed"   # until a saved project says otherwise
 
     blank = build_card(args.output / "kits.img", files, size_mb=256, long_names=True)
     built, saved = build(args.output, blank, flash, args.blocks)
@@ -198,6 +211,9 @@ def main(argv=None):
             data = card.read(config)
             (args.output / "Config").write_bytes(data)
             built["config"] = dict(bytes=len(data), sha256=digest(data))
+            # Not compared: which form the second kit's path was saved in (see `kit_path_note` below).
+            kit_form = ("relative" if b"../../../Preset/Kit/Trap Kit.stk" in data else
+                        "browsed" if b"SmplTrek/Preset/Kit/Trap Kit.stk" in data else "neither")
         played, seconds, host = play(args.output, saved_card, flash, args.blocks)
         result["play"] = played
         if played["fault"]:
@@ -237,6 +253,8 @@ def main(argv=None):
                     ours, theirs = result.get(name) or {}, saved_result.get(name) or {}
                     problems.append(f"{name} differs from the saved result in: " +
                                     ", ".join(key for key in sorted(set(ours) | set(theirs)) if ours.get(key) != theirs.get(key)))
+                    if name == "build" and ours.get("config") != theirs.get("config") and kit_form != "browsed":
+                        problems.append(kit_path_note(kit_form))
     summary = "tracks " + "/".join(TYPES)
     if "play" in result and not result["play"]["fault"]:
         summary += f', rms {result["play"]["rms"]}, {result["play"]["sd"]["bytes_read"]} card bytes read, playback {PLAY_SECONDS / seconds:.2f}x real time'

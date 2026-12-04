@@ -78,7 +78,15 @@ void Edma::service() {
     if (!work_pending) return;
     for (unsigned count = 0; count < 4096; count++) {
         uint32_t ready = manual | (registers[0x1000] & registers[0x1020]);
-        if (!ready) { work_pending = false; return; }
+        if (!ready) { work_pending = false; stalled = 0; return; }
+        if (controller_ready) for (unsigned at = 0; at < 32; at++) if (ready & (1u << at)) {
+            unsigned queue = registers[0x240 + (at / 8) * 4] >> ((at % 8) * 4) & 7;
+            if (queue > 1) throw std::runtime_error("EDMA channel assigned to a queue with no transfer controller (the C6748's EDMA3_0 has Q0 and Q1)");
+            if (controller_ready(queue)) { stalled &= ~(1u << at); continue; }
+            ready &= ~(1u << at);
+            if (!(stalled & (1u << at))) { stalled |= 1u << at; if (waiting) waiting(at, queue); }
+        }
+        if (!ready) return; // only waiting channels: looked at again at the next service
         unsigned channel = 0;
         while (!(ready & (1u << channel))) channel++;
         manual &= ~(1u << channel); registers[0x1000] &= ~(1u << channel);

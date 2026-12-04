@@ -93,6 +93,10 @@ void Board::enable(unsigned profile) {
     edma = Edma{};
     edma.copy = [this](uint32_t src, uint32_t dst, uint32_t size) { dma_copy(src, dst, size); };
     edma.interrupt = [this] { event(8); };
+    // EDMA3_0's transfer controllers are PSC0 modules 1 and 2. A transfer request for one that is not enabled waits,
+    // and is recorded like an access to a module that is off (the manual does not say what the chip does with it).
+    edma.controller_ready = [this](unsigned tc) { return (registers[PSC[0] + 0x800 + (1 + tc) * 4] & 63) == 3; };
+    edma.waiting = [this](unsigned, unsigned tc) { psc_check(0x01c08000 + 0x400 * tc, true, edma_now, 0xfffffff0); };
     edma.completed = [this](unsigned channel) {
         if (stop_at.kind == 2 && stop_at.number == channel && stop_at.remaining && !--stop_at.remaining) stop_at.hit = true;
     };
@@ -446,8 +450,10 @@ void Board::complete_psc(unsigned index) {
 // the modules the model only stores registers for (GPIO, the EDMA transfer controllers).
 void Board::module_reset(unsigned index, unsigned module) {
     if (index == 0 && module == 0) {
-        auto copy = std::move(edma.copy); auto interrupt = std::move(edma.interrupt); auto completed = std::move(edma.completed);
-        edma = Edma{}; edma.copy = std::move(copy); edma.interrupt = std::move(interrupt); edma.completed = std::move(completed);
+        Edma fresh;
+        fresh.copy = std::move(edma.copy); fresh.interrupt = std::move(edma.interrupt); fresh.completed = std::move(edma.completed);
+        fresh.controller_ready = std::move(edma.controller_ready); fresh.waiting = std::move(edma.waiting);
+        edma = std::move(fresh);
     } else if (index == 0 && module == 4) {
         if (selected_flash >= 0) { flash[selected_flash].deselect(0); selected_flash = -1; }
         spi[0].reset();
@@ -561,6 +567,9 @@ void Board::schedule_timer(unsigned index, uint64_t cycle) {
         timer.deadline = cycle + (needed * denominator - timer.fraction + numerator - 1) / numerator;
         return;
     }
+    // The 3:4 half of a dual 32-bit unchained timer (ENAMODE34, TIM34RS) has no model: it would read 0 for ever.
+    if ((global >> 2 & 3) == 1 && (global & 2) && (registers[base + 0x20] >> 22 & 3))
+        throw std::runtime_error("TIM34 as its own 32-bit timer (dual 32-bit unchained mode with ENAMODE34 set) is not implemented");
     if (!mode || !(global & 1) || !period) { timer.deadline = UINT64_MAX; return; }
     if ((global >> 2 & 3) != 1) throw std::runtime_error("timer modes other than 64-bit general-purpose, dual 32-bit unchained and Timer64P1's watchdog are not implemented");
     uint64_t counter = registers[base + 0x10];
@@ -653,7 +662,7 @@ void Board::advance(uint64_t cycle) {
     i2c.advance(cycle);
     mcasp.advance(cycle);
     usb.advance(cycle);
-    edma.service();
+    edma_now = cycle; edma.service();
     deadline = UINT64_MAX;
     for (const auto &timer : timers) deadline = std::min(deadline, timer.deadline);
     for (auto at : psc_deadline) deadline = std::min(deadline, at);

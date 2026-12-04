@@ -1729,6 +1729,25 @@ STRATA's own figures for that function are 8.48 and 0.53 (its replay of the one 
 host engine under cachegrind). The next functions here are its long delay (0.47) and classic reverb (0.43).
 The peak audio load was the same in both runs (144,062 and 144,064 cycles), as it must be with no cost charged.
 
+## EDMA3_0's queues and transfer controllers; TIM34 (2026-12-04)
+
+- **A transfer goes to the controller its queue names.** A channel's queue is its DMAQNUM field, and Q0's
+  requests go to TC0 and Q1's to TC1 (SPRUH79C 16.2.11). TC0 is PSC0 module 1 and TC1 module 2. A channel given
+  a queue above 1 stops the run: this chip's EDMA3_0 has two.
+- **A request for a controller that is not enabled waits.** The event stays pending and the transfer is made
+  when the controller's module reaches Enable. The wait is recorded once as a PSC violation with the DMA's PC
+  (`0xfffffff0`) at the controller's address (`0x01C08000` or `0x01C08400`); `psc_strict()` makes it a stop.
+  Before this, a transfer was made whatever the controllers' state. The manual does not say what the chip does
+  here, so this is an assumption (below). Stock and Enaga enable TC0 before they use the EDMA, and their runs
+  are unchanged.
+- **No timing.** A transfer still takes no time and the two controllers never contend, so putting bulk traffic
+  on TC1 cannot be shown to help here. That needs transfer durations measured on a unit.
+- The controllers' own registers (`0x01C08000`-`0x01C087FF`) are still not modelled.
+- **TIM34 as a timer of its own stops the run.** In dual 32-bit unchained mode only the 1:2 half is modelled.
+  Enabling the 3:4 half (TIM34RS and ENAMODE34) used to be accepted and TIM34 then read 0 for ever; it is now
+  "not implemented". The stock firmware takes TIM34 out of reset and sets PRD34 without enabling it, which is
+  still accepted, as is ENAMODE34 in the 64-bit mode.
+
 ## McASP0 audio FIFO (2026-12-04)
 
 No stock firmware touches it (`docs/19-unused-chip-features.md`); this is for firmware that wants slack between
@@ -1807,6 +1826,7 @@ differently. Each needs the unit to settle.
 | At or above the trigger level a UART's receiver time-out raises its event again, and IIR reads data-ready | SPRUH79C Table 30-11: "the interrupt is asserted again"; how that reaches the interrupt controller is not stated ([UART receiver time-out](#uart-receiver-time-out-and-stopping-at-an-event-2026-12-04)) | a firmware that leaves the FIFO at its trigger level for four character times; none seen |
 | After a megamodule power-down (`IDLE` with MEGPD set) TSCL goes on counting from where it stopped, with no write to TSCL needed, and the interrupt that wakes it is taken with the usual delay | SPRUFE8B 2.9.14.3 says counting is disabled while the CPU is fully powered down, not what the count is afterwards; SPRUFK5A 9.2.5 gives no wake-up time ([Megamodule power-down](#megamodule-power-down-at-idle-2026-12-04)) | a firmware that sets MEGPD: its TSCL after a sleep, and its interrupt latency out of one |
 | A UART raises EDMA events only with FCR's DMAMODE1 set, and a receive event only when the FIFO's level rises to the trigger level (not again while it stays at or above it) | SPRUH79C 30.2.9 says "every time the trigger level is reached" and 30.3.5 says always to write DMAMODE1 = 1; what the chip does with it clear is not stated. Stock writes it 0 and uses interrupts | a firmware that takes UART data by EDMA with DMAMODE1 clear, or whose transfer leaves bytes in the FIFO |
+| An EDMA transfer request for a transfer controller whose PSC module is not enabled waits until it is, and is recorded as a PSC violation | SPRUH79C 16.2.11 gives the queue-to-controller mapping; what happens with the controller's clock off is not stated ([EDMA3_0's queues](#edma3_0s-queues-and-transfer-controllers-tim34-2026-12-04)) | a firmware that moves a channel to Q1 without enabling TC1, or uses EDMA with TC0 off; none seen |
 | A period written to a running timer applies at once | the unit kept its period through 4,096 writes (M3 N4); when it takes one up is not known | none of the stock images in the stock checks; the diagnostic image's N4 |
 | The delay from an interrupt's request to its handler follows the core's own rule | on the unit it varies with the loop position by up to five cycles in another pattern (M3 N3: a repeat of six where the core gives five); period and loop length agree | code that depends on the exact cycle of an interrupt |
 | `EVTFLAG0`-`3` hold only events the models raise | the unit showed `0000011B`, `21000010`, `00000000`, `94000001` under the diagnostic image, here `0`, `00000010`, `0`, `0`; which are left by the boot loader is not known | code that polls event flags |

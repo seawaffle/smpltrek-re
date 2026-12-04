@@ -123,7 +123,7 @@ class UsbDisconnected(unittest.TestCase):
 
     def test_reserved_status_words_reject_dma_and_keep_counting_past_the_trace(self):
         with self.reserved_machine() as cpu:
-            self.put(cpu, 0x01c10a00, 3)
+            self.put(cpu, 0x01c10a00, 3); self.put(cpu, 0x01c10a04, 3)   # EDMA3_0 CC and TC0
             self.put(cpu, 0x01c10120, 1)
             cpu.run(16)
             for i, value in enumerate((0, BASE + 0x80c, 0x00010004, 0xc2100800, 0, 0xffff, 0, 1)):
