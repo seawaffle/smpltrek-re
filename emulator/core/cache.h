@@ -50,7 +50,7 @@ private:
         }
     };
     Level l1d{2, 6}, l2{4, 7};
-    std::unordered_map<uint32_t, Row> rows;
+    std::unordered_map<uint64_t, Row> rows; // by fetch packet address, and in the upper half the interrupt it ran in
     bool l2_ram = false; // part of L2 is RAM: 0x00800000 and 0x11800000 are then cached by L1D alone
     void level2(Row &row, uint32_t address, bool store) {
         if (auto *line = l2.find(address)) { line->dirty |= store; return; }
@@ -80,8 +80,9 @@ public:
     void l1d_mode(uint32_t mode) { l1d.resize(l1d_bytes(mode)); }
     void l2_mode(uint32_t mode) { l2.resize(l2_bytes(mode)); l2_ram = l2_bytes(mode) < 262144; }
     void clear() { rows.clear(); }
-    void access(uint32_t pc, uint32_t address, uint32_t size, bool store) {
-        Row &row = rows[pc];
+    // `interrupt` is the CPU interrupt the access ran in (the outermost, if they nest), 0 outside any.
+    void access(uint32_t pc, uint32_t interrupt, uint32_t address, uint32_t size, bool store) {
+        Row &row = rows[uint64_t(interrupt) << 32 | pc];
         ++(store ? row.stores : row.loads);
         uint32_t last = (address + size - 1) & ~63u;
         for (uint32_t at = address & ~63u;; at += 64) { line(row, at, store); if (at == last) break; }
@@ -94,7 +95,7 @@ public:
         l1d.invalidate(begin, end, keep, [&](uint32_t at) { if (auto *line = l2.find(at)) line->dirty = true; });
         if (level2_too) l2.invalidate(begin, end, keep, [](uint32_t) {});
     }
-    const std::unordered_map<uint32_t, Row> &result() const { return rows; }
+    const std::unordered_map<uint64_t, Row> &result() const { return rows; }
     uint32_t l1d_size() const { return l1d.sets * 2 * 64; }
     uint32_t l2_size() const { return l2.sets * 4 * 128; }
 };

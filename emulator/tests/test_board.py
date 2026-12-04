@@ -1745,6 +1745,7 @@ class Board(unittest.TestCase):
         state, stats = run(True)
         self.assertEqual(state, plain)
         self.assertEqual(state["status"], "returned")
+        self.assertEqual({row["interrupt"] for row in stats["rows"]}, {0})      # no interrupt was taken
         rows = {row["pc"]: row for row in stats["rows"]}
         pc = 0x1000
         for texts, expected in steps:
@@ -1754,6 +1755,40 @@ class Board(unittest.TestCase):
                 pc += 4
             with self.subTest(texts=texts):
                 self.assertEqual({name: value for name, value in found.items() if value}, expected)
+
+    def test_cache_model_says_which_interrupt_an_access_ran_in_and_the_report_sums_it(self):
+        BASE = 0xc0000000
+        program = ["ldw .D2T1 *+b14(0),a5", "nop 4", "b .S1 00001000", "nop 5"]
+        handler = ["ldw .D2T1 *+b14(4096),a6", "nop 4", "b .S2 irp", "nop 5"]
+        with self.machine() as cpu:
+            for index, text in enumerate(program):
+                address = 0x1000 + index * 4
+                cpu.install(address, address + 4, False, address & ~31, 32, (Instruction * 1)(instruction(address, text)))
+            cpu.map(0x2000, 4096, 7); cpu.map(BASE, 1 << 16, 3)
+            self.install_handler(cpu, 4, handler)
+            cpu.set_register("istp", 0x2000); cpu.set_register("ier", 0x12); cpu.set_register("csr", 0x101)
+            cpu.set_register("b14", BASE)
+            self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840040, 4); self.put(cpu, 0x01848300, 1)
+            self.put(cpu, 0x01800104, 4)
+            self.put(cpu, 0x01c20018, 1000); self.put(cpu, 0x01c20024, 5); self.put(cpu, 0x01c20020, 0x80)
+            cpu.cache_model()
+            state = cpu.run_until(200000, interrupt=4, count=4)
+            cpu.run(40)                                           # the fourth handler has run
+            stats = cpu.cache_model_stats()
+            rows = {(row["pc"], row["interrupt"]): row for row in stats["rows"]}
+            self.assertEqual(set(rows), {(0x1000, 0), (0x2080, 4)})
+            self.assertEqual((rows[0x2080, 4]["loads"], rows[0x2080, 4]["l1d_load_misses"], rows[0x2080, 4]["l2_load_misses"]), (4, 1, 1))
+            self.assertEqual((rows[0x1000, 0]["l1d_load_misses"], rows[0x1000, 0]["l2_load_misses"]), (1, 1))
+            import cache_report
+            table = [(0x1000, 16, "main"), (0x2080, 16, "handler")]
+            self.assertEqual(set(cache_report.by_function(stats["rows"], table)), {"main", "handler"})
+            self.assertEqual(set(cache_report.by_function(stats["rows"], table, interrupt=4)), {"handler"})
+            inside = cache_report.totals(stats["rows"], interrupt=4)
+            self.assertEqual((inside["loads"], inside["l2_load_misses"]), (4, 1))
+            costs = dict(l1d_miss=10, l2_miss=200, l2_writeback=200)
+            self.assertEqual(cache_report.estimate(inside, costs), 210)   # one L1D miss and one L2 miss
+            report = cache_report.text(stats, table, interrupt=4, costs=costs)
+            self.assertIn("in CPU interrupt 4", report); self.assertIn("handler", report); self.assertNotIn("main", report)
 
     def test_cache_model_follows_the_guests_cache_registers(self):
         BASE = 0xc0000000

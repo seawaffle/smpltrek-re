@@ -337,6 +337,11 @@ public:
     Loop loop, loop_candidate;
     GuestProfile guest_profile;
     CacheModel data_cache;
+    // The CPU interrupts under way, outermost first, for the cache model's counts: pushed when one is taken, popped
+    // at a B IRP. A handler that never returns that way (a task switch, a jump out) leaves its entry behind, so the
+    // depth is capped and the oldest dropped.
+    std::vector<uint8_t> interrupts_open;
+    uint32_t interrupt_context() const { return interrupts_open.empty() ? 0 : interrupts_open.front(); }
     bool cache_blocks = false; // blocks_enabled as it was before the cache model turned compiled blocks off
     Recurrence recur;
     std::unordered_map<uint32_t, Block> blocks;
@@ -532,7 +537,7 @@ public:
             if (board.reserved_reads.size() < 4096) board.reserved_reads.push_back({cycles, value, fault_address, address, size});
             return value;
         }
-        if (data_cache.enabled) [[unlikely]] data_cache.access(fault_address, address, size, false);
+        if (data_cache.enabled) [[unlikely]] data_cache.access(fault_address, interrupt_context(), address, size, false);
         uint64_t raw = load(address, size);
         c6b_hold(held[side_b], address, raw, size);
         return raw;
@@ -754,7 +759,7 @@ public:
         loop = Loop{}; loop_active = false; draining.clear(); reload_pending = reload_landed = false;
         loop_resume = false;
         guest_profile = GuestProfile{};
-        tsc_running = false; tsc_start = 0; gated_cycles = gated_sleeps = 0;
+        tsc_running = false; tsc_start = 0; gated_cycles = gated_sleeps = 0; interrupts_open.clear();
         pc = entry; cycles = packets = 0; idle = 0; status = C6_BUDGET; error.clear(); fault_address = 0; held[0] = held[1] = 0;
         return_address = sentinel; stop_on_return = stop;
         if (stop) regs[35] = sentinel; // B3, as a caller returning from a function.
@@ -1766,7 +1771,7 @@ public:
         if (extra > 9) throw std::runtime_error("unsupported NOP count");
         for (unsigned i = 0; i < stored; i++) {
             const auto &store = stores[i];
-            if (data_cache.enabled) [[unlikely]] data_cache.access(store.pc, store.address, store.size, true);
+            if (data_cache.enabled) [[unlikely]] data_cache.access(store.pc, interrupt_context(), store.address, store.size, true);
             if (store_direct(store.address, store.value, store.size)) continue;
             uint8_t data[8];
             for (uint32_t byte = 0; byte < store.size; byte++) data[byte] = uint8_t(store.value >> (byte * 8));
@@ -2464,7 +2469,7 @@ public:
         if (issued_branches.size() > 1) throw std::runtime_error("multiple branches in one packet are not supported");
         if (extra > 9) throw std::runtime_error("unsupported NOP count");
         for (const auto &store : stores) {
-            if (data_cache.enabled) [[unlikely]] data_cache.access(store.pc, store.address, store.size, true);
+            if (data_cache.enabled) [[unlikely]] data_cache.access(store.pc, interrupt_context(), store.address, store.size, true);
             if (store_direct(store.address, store.value, store.size)) continue;
             uint8_t data[8];
             for (uint32_t i = 0; i < store.size; i++) data[i] = uint8_t(store.value >> (i * 8));
@@ -2538,6 +2543,7 @@ public:
         if (!branches.empty() && branches.front().due <= cycles) {
             landed = recur.active;
             if (branches.front().restore) {
+                if (branches.front().restore == 1 && !interrupts_open.empty()) interrupts_open.pop_back();
                 regs[72] = regs[branches.front().restore == 1 ? 81 : 82] & 0x7fffu; // IB and NTSR.HWE are not TSR's to keep
                 regs[64] = (regs[64] & ~1u) | (regs[72] & 1);
                 if (branches.front().restore == 2) regs[65] |= 2;
@@ -2738,6 +2744,8 @@ public:
     bool enter_interrupt() {
         if (!interruptible()) return false;
         unsigned number = std::countr_zero(regs[65] & regs[66] & 0xfff0);
+        if (interrupts_open.size() >= 32) interrupts_open.erase(interrupts_open.begin());
+        interrupts_open.push_back(uint8_t(number));
         ungate();
         regs[69] = pc; regs[81] = regs[72];
         if (loop_resume) { if (loop_resume_pc == pc) { regs[81] |= 0x4000; loop_interrupt_count++; } loop_resume = false; }
@@ -3533,15 +3541,15 @@ int c6_cache_model(void *handle, uint32_t enabled) {
         m->data_cache.enabled = enabled != 0;
     });
 }
-int c6_cache_model_stats(void *handle, uint32_t *pcs, uint64_t *rows, uint32_t capacity, uint64_t *fields) {
+int c6_cache_model_stats(void *handle, uint32_t *pcs, uint32_t *interrupts, uint64_t *rows, uint32_t capacity, uint64_t *fields) {
     auto m = static_cast<Machine *>(handle);
     return guarded(m, [&] {
         const auto &result = m->data_cache.result();
         fields[0] = m->data_cache.enabled; fields[1] = m->data_cache.l1d_size(); fields[2] = m->data_cache.l2_size(); fields[3] = result.size();
         uint32_t index = 0;
-        for (const auto &[pc, row] : result) {
+        for (const auto &[key, row] : result) {
             if (index == capacity) break;
-            pcs[index] = pc;
+            pcs[index] = uint32_t(key); interrupts[index] = uint32_t(key >> 32);
             const uint64_t values[8] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
                                         row.l2_store_misses, row.l2_writebacks, row.uncached};
             std::copy(values, values + 8, rows + size_t(index) * 8);
