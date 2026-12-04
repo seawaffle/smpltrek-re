@@ -1,6 +1,7 @@
 #include "core.h"
 #include "board.h"
 #include "block.h"
+#include "cache.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -275,6 +276,7 @@ public:
         // RAM as the PRUs reach it over the system bus: no permissions beyond "mapped", and stores go through
         // the instruction-cache invalidation path like any other.
         board.bus_load = [this](uint32_t address, uint32_t size) { return uint32_t(load(address, size)); };
+        board.cache_written = [this](uint32_t off, uint32_t value) { if (data_cache.enabled) cache_written(off, value); };
         board.bus_store = [this](uint32_t address, uint32_t value, uint32_t size) {
             uint8_t bytes[4];
             for (unsigned i = 0; i < size; i++) bytes[i] = uint8_t(value >> (i * 8));
@@ -334,6 +336,8 @@ public:
     std::array<uint64_t, 1024> breakpoint_bits{}; // Superset filter for the set above.
     Loop loop, loop_candidate;
     GuestProfile guest_profile;
+    CacheModel data_cache;
+    bool cache_blocks = false; // blocks_enabled as it was before the cache model turned compiled blocks off
     Recurrence recur;
     std::unordered_map<uint32_t, Block> blocks;
     std::array<BlockSlot, 65536> block_slots{};
@@ -481,6 +485,32 @@ public:
     // in an interrupt handler counts like any other (S12). Side A's data is 0 after reset, as the unit's first
     // two reads showed (M2 L9); side B's first value was not measured and is taken to be 0 as well.
     uint64_t held[2] = {0, 0};
+    void cache_configure() {
+        data_cache.l1d_mode(board.cache_register(0x40) & 7); data_cache.l2_mode(board.cache_register(0) & 7);
+        for (unsigned index = 0; index < 256; index++) data_cache.cacheable[index] = board.cache_register(0x8000 + index * 4) & 1;
+    }
+    // The guest wrote a cache control register (SPRUFK5A Tables 3-4, 3-5, 4-5, 4-6). A block operation starts with
+    // the write of its word count, in 32-bit words from the base address written before it.
+    void cache_written(uint32_t off, uint32_t value) {
+        if (off == 0) return data_cache.l2_mode(value & 7);
+        if (off == 0x40) return data_cache.l1d_mode(value & 7);
+        if (off >= 0x8000) { data_cache.cacheable[(off - 0x8000) / 4] = value & 1; return; }
+        const uint64_t all = uint64_t(1) << 32;
+        switch (off) {
+        case 0x5000: if (value & 1) data_cache.coherence(true, 0, all, true); return;        // L2WB
+        case 0x5004: case 0x5008: if (value & 1) data_cache.coherence(true, 0, all, false); return;   // L2WBINV, L2INV
+        case 0x5040: if (value & 1) data_cache.coherence(false, 0, all, true); return;       // L1DWB
+        case 0x5044: case 0x5048: if (value & 1) data_cache.coherence(false, 0, all, false); return;  // L1DWBINV, L1DINV
+        }
+        uint32_t base = board.cache_register(off - 4); uint64_t end = uint64_t(base) + uint64_t(value & 0xffff) * 4;
+        if (!(value & 0xffff)) return;
+        switch (off) {
+        case 0x4004: data_cache.coherence(true, base, end, true); return;                    // L2WWC
+        case 0x4014: case 0x401c: data_cache.coherence(true, base, end, false); return;      // L2WIWC, L2IWC
+        case 0x4044: data_cache.coherence(false, base, end, true); return;                   // L1DWWC
+        case 0x4034: case 0x404c: data_cache.coherence(false, base, end, false); return;     // L1DWIWC, L1DIWC
+        }
+    }
     bool held_read(uint32_t address) const { return board.reserved_low_reads && (address < Board::RESERVED_END || emifa(address)); }
     uint64_t cpu_load(uint32_t address, uint32_t size, bool side_b) {
         if (held_read(address)) {
@@ -493,6 +523,7 @@ public:
             if (board.reserved_reads.size() < 4096) board.reserved_reads.push_back({cycles, value, fault_address, address, size});
             return value;
         }
+        if (data_cache.enabled) [[unlikely]] data_cache.access(fault_address, address, size, false);
         uint64_t raw = load(address, size);
         c6b_hold(held[side_b], address, raw, size);
         return raw;
@@ -1724,6 +1755,7 @@ public:
         if (extra > 9) throw std::runtime_error("unsupported NOP count");
         for (unsigned i = 0; i < stored; i++) {
             const auto &store = stores[i];
+            if (data_cache.enabled) [[unlikely]] data_cache.access(store.pc, store.address, store.size, true);
             if (store_direct(store.address, store.value, store.size)) continue;
             uint8_t data[8];
             for (uint32_t byte = 0; byte < store.size; byte++) data[byte] = uint8_t(store.value >> (byte * 8));
@@ -2418,6 +2450,7 @@ public:
         if (issued_branches.size() > 1) throw std::runtime_error("multiple branches in one packet are not supported");
         if (extra > 9) throw std::runtime_error("unsupported NOP count");
         for (const auto &store : stores) {
+            if (data_cache.enabled) [[unlikely]] data_cache.access(store.pc, store.address, store.size, true);
             if (store_direct(store.address, store.value, store.size)) continue;
             uint8_t data[8];
             for (uint32_t i = 0; i < store.size; i++) data[i] = uint8_t(store.value >> (i * 8));
@@ -2733,7 +2766,7 @@ public:
         if (budget > std::numeric_limits<uint64_t>::max() - cycles) throw std::runtime_error("cycle budget overflow");
         uint64_t end = cycles + budget;
         recur.stop(); recur.run_end = end;
-        recur.active = recur.enabled && !Profile && !board.stop_at.kind;
+        recur.active = recur.enabled && !Profile && !board.stop_at.kind && !data_cache.enabled;
         while (cycles < end) {
             if (board.stop_at.hit) [[unlikely]] break;
             [[maybe_unused]] uint64_t previous_packets = packets;
@@ -3469,9 +3502,40 @@ int c6_micro(void *handle, uint32_t enabled) {
     auto m = static_cast<Machine *>(handle);
     return guarded(m, [&] { m->micro_enabled = enabled != 0; });
 }
+int c6_cache_model(void *handle, uint32_t enabled) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] {
+        if (enabled && !m->data_cache.enabled) {
+            // Compiled blocks reach RAM without the interpreter's load and store paths: off while the model runs.
+            m->cache_blocks = m->blocks_enabled; m->blocks_enabled = false; m->loop_native = nullptr;
+            m->cache_configure(); m->data_cache.clear();
+        } else if (!enabled && m->data_cache.enabled) m->blocks_enabled = m->cache_blocks;
+        m->data_cache.enabled = enabled != 0;
+    });
+}
+int c6_cache_model_stats(void *handle, uint32_t *pcs, uint64_t *rows, uint32_t capacity, uint64_t *fields) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] {
+        const auto &result = m->data_cache.result();
+        fields[0] = m->data_cache.enabled; fields[1] = m->data_cache.l1d_size(); fields[2] = m->data_cache.l2_size(); fields[3] = result.size();
+        uint32_t index = 0;
+        for (const auto &[pc, row] : result) {
+            if (index == capacity) break;
+            pcs[index] = pc;
+            const uint64_t values[8] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
+                                        row.l2_store_misses, row.l2_writebacks, row.uncached};
+            std::copy(values, values + 8, rows + size_t(index) * 8);
+            index++;
+        }
+    });
+}
 int c6_blocks(void *handle, uint32_t enabled, uint32_t heat) {
     auto m = static_cast<Machine *>(handle);
-    return guarded(m, [&] { m->block_bind(); m->blocks_enabled = enabled != 0; m->block_heat_enabled = heat != 0; });
+    return guarded(m, [&] {
+        m->block_bind(); m->block_heat_enabled = heat != 0;
+        // While the cache model runs the blocks stay off, and the request takes effect when it stops.
+        (m->data_cache.enabled ? m->cache_blocks : m->blocks_enabled) = enabled != 0;
+    });
 }
 int c6_block_hot(void *handle, uint32_t *pcs, uint64_t *counts, uint32_t capacity, uint32_t *count) {
     auto m = static_cast<Machine *>(handle);

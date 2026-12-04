@@ -100,7 +100,8 @@ Not modelled, or modelled from assumption:
 - the panel MCU beyond its analogue report stream: no `A1` version reply, no jitter or bursts, an
   untouched pad reads 0 (0 to 4 on the unit);
 - SD erase, high speed, SDIO and hot-plug; NOR program/erase timing and the part number; USB
-  DMA traffic, high speed and host mode; DMA accesses to reserved memory; cache timing;
+  DMA traffic, high speed and host mode; DMA accesses to reserved memory; cache timing (misses can be counted, not charged:
+  [Data cache model](#data-cache-model-2026-12-04));
 - the places where the model continues with an unmeasured value, listed in
   [What the model assumes without stopping](#what-the-model-assumes-without-stopping).
 
@@ -1651,6 +1652,53 @@ channel's CCNT to 0, the moment a completion interrupt is posted if TCINTEN is s
 - It needs no address from the firmware, unlike a breakpoint at the handler.
 - The recurrence fast-forward is off during such a run, so the stop is at the event's own cycle. A run with
   stops reaches the same state as one without (`tests/test_board.py`).
+
+## Data cache model (2026-12-04)
+
+The emulator's memory is coherent and a cache miss costs nothing, so a buffer layout that thrashes the unit's
+cache looks free here. `cpu.cache_model()` adds the megamodule's data caches as an **observer**: it counts the
+hits and misses of the CPU's loads and stores and changes nothing else. No cycle is charged, and a run with
+it reaches the same state as one without.
+
+```python
+cpu.cache_model()                 # from here on; empty caches, empty counts
+cpu.run(600_000_000)
+stats = cpu.cache_model_stats()   # rows by fetch packet address, and their total
+import cache_report
+table = cache_report.symbols("app.elf", "tools/tic6x/bin/tic6x-elf-nm")
+print(cache_report.text(stats, table, per=frames, unit="frame"))
+```
+
+What is modelled, from SPRUFK5A chapters 3 and 4 (`core/cache.h`):
+
+- **L1D:** two ways, 64-byte lines, read-allocate only. A store that misses goes on to L2 and allocates nothing
+  in L1D. A written line replaced in L1D is written back to L2.
+- **L2:** four ways, 128-byte lines, allocates on a load or a store miss. Replacing a written line is counted
+  as a writeback.
+- Both replace the least recently used line of the set.
+- The sizes are the guest's own L1DCFG and L2CFG, and what is cacheable its MAR bits. A mode change empties
+  that cache.
+- The guest's block and global invalidate and writeback operations are followed. One on L2 acts on L1D too.
+
+What is not: any cost in cycles (the unit's miss costs are not measured), L1P, the freeze modes, the write
+buffer, and lines made stale by a DMA or host write. Compiled blocks and the recurrence fast-forward are off
+while it runs, so it is slower.
+
+**Checked against a known case (simulated, 2026-12-04).** STRATA's HALL reverb cost about 40 points of load on
+a unit against 4-5 here, because its eight delay rings were 64 KiB apart and their write heads shared one L2 set
+(STRATA `docs/BUDGET.md`). The real app (STRATA `9a430e9`, Enaga `5adbf62`, cl6x) was run in its `ambient`
+scenario with the model on for 600 M cycles (77,419 frames), once as it is and once with the rings 64 KiB apart
+again:
+
+| L2 misses a frame | rings 64 KiB apart | STRATA's fix (each ring 1,056 frames further on) |
+|---|---|---|
+| `strata_hall_passes` | **8.62** (8.28 of them stores) | **0.78** |
+| the whole firmware and app | 10.13 | 2.49 |
+| L2 writebacks, whole | 9.11 | 1.31 |
+
+STRATA's own figures for that function are 8.48 and 0.53 (its replay of the one effect) and 8.61 and 0.76 (its
+host engine under cachegrind). The next functions here are its long delay (0.47) and classic reverb (0.43).
+The peak audio load was the same in both runs (144,062 and 144,064 cycles), as it must be with no cost charged.
 
 ## Backlog
 

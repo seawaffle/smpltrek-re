@@ -18,7 +18,7 @@ except ImportError:  # Windows
 from build import HERE, WORK, digest
 
 SOURCES = ("core.h", "core.cpp", "block.h", "board.h", "board.cpp", "edma.h", "edma.cpp", "spi.h", "spi.cpp",
-           "uart.h", "uart.cpp", "oled.h", "mmcsd.h", "mmcsd.cpp", "sdcard.h", "sdcard.cpp", "nor.h", "nor.cpp",
+           "cache.h", "uart.h", "uart.cpp", "oled.h", "mmcsd.h", "mmcsd.cpp", "sdcard.h", "sdcard.cpp", "nor.h", "nor.cpp",
            "i2c.h", "i2c.cpp", "codec.h", "codec.cpp", "mcasp.h", "mcasp.cpp", "usb.h", "usb.cpp", "pru.h", "pru.cpp")
 FLAGS = ["-std=c++20", "-O3", "-flto", "-fno-semantic-interposition", "-ffp-contract=off", "-g", "-fPIC",
          "-shared", "-Wall", "-Wextra", "-Werror", "-Wl,-z,defs"]

@@ -108,6 +108,15 @@ int c6_breakpoint(void *machine, uint32_t address, uint32_t enabled);
    clears one that has not happened. While one is set the recurrence fast-forward is off, so the run stops at the
    event's own cycle. */
 int c6_stop_at(void *machine, uint32_t kind, uint32_t number, uint64_t count);
+/* The megamodule's data caches as an observer (cache.h): counts L1D and L2 hits and misses of the CPU's loads and
+   stores by the address of the instruction's fetch packet, charges no cycle and changes nothing the guest sees.
+   Turning it on empties the model's caches and its counts and takes the sizes and cacheable regions from the guest's
+   registers; compiled blocks and the recurrence fast-forward are off while it is on, and the run is otherwise the
+   same. c6_cache_model_stats: fields[4] = on, L1D bytes, L2 bytes, rows; each row is 8 counts: loads, stores,
+   L1D load misses, L1D store misses, L2 load misses, L2 store misses, L2 writebacks of a replaced line, and
+   accesses to memory that is not cached. Call it with capacity 0 for the row count. */
+int c6_cache_model(void *machine, uint32_t enabled);
+int c6_cache_model_stats(void *machine, uint32_t *pcs, uint64_t *rows, uint32_t capacity, uint64_t *fields);
 /* Timer64P1 as the watchdog. fields[9]: state (0 not in watchdog mode, 1 initial, 2 pre-active, 3 active,
    4 service: A5C6 written and DA7E awaited, 5 timed out), services (A5C6 then DA7E while active), the cycle of the
    last one (or of becoming active), the counter now, the period, writes ignored under write protection, whether
