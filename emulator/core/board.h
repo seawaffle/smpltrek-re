@@ -219,6 +219,8 @@ public:
     bool pru_busy = false;
     bool pru_tolerant = false;                   // see enable(): PRU accesses to modules that are off
     uint64_t pru_refused = 0;
+    // PDCCMD's MEGPD: IDLE powers the megamodule down (SPRUFK5A 9.2.5).
+    bool megpd() const { auto found = registers.find(0x01810000); return found != registers.end() && (found->second & 0x10000); }
     // A write to the megamodule's cache controller at this offset from 0x01840000, after the registers took it.
     std::function<void(uint32_t, uint32_t)> cache_written;
     uint32_t cache_register(uint32_t offset) const { auto found = registers.find(0x01840000 + offset); return found == registers.end() ? 0 : found->second; }

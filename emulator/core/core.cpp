@@ -369,6 +369,15 @@ public:
     // IDLE has been issued: the multicycle NOP it starts lasts until an interrupt is entered or a branch
     // already in flight lands (SPRUFE8B IDLE).
     bool idling = false;
+    // The megamodule is powered down: an IDLE with PDCCMD's MEGPD set, until an interrupt or exception is taken.
+    // The time stamp counter does not count meanwhile (SPRUFE8B 2.9.14.3) and goes on from where it was.
+    bool gated = false;
+    uint64_t gate_start = 0, gated_cycles = 0, gated_sleeps = 0;
+    void ungate() {
+        if (!gated) return;
+        gated = false; gated_cycles += cycles - gate_start;
+        if (tsc_running) tsc_start += cycles - gate_start; // the counter was started before the IDLE or not at all
+    }
     uint64_t sat_due = 0;
     uint32_t sat_units = 0; // The SSR bits (L1, L2, S1, S2, M1, M2) that go with it.
     uint64_t loop_interrupt_count = 0; // Interrupts entered with ITSR.SPLX set.
@@ -741,11 +750,11 @@ public:
         regs[87] = 0x0700001d;
         irq_writes.clear(); interrupt_blocked_until = interrupt_due = interrupt_count = loop_interrupt_count = 0;
         exception_count = exception_blocked_count = 0;
-        sat_due = 0; sat_units = 0; idling = false;
+        sat_due = 0; sat_units = 0; ungate(); idling = false;
         loop = Loop{}; loop_active = false; draining.clear(); reload_pending = reload_landed = false;
         loop_resume = false;
         guest_profile = GuestProfile{};
-        tsc_running = false; tsc_start = 0;
+        tsc_running = false; tsc_start = 0; gated_cycles = gated_sleeps = 0;
         pc = entry; cycles = packets = 0; idle = 0; status = C6_BUDGET; error.clear(); fault_address = 0; held[0] = held[1] = 0;
         return_address = sentinel; stop_on_return = stop;
         if (stop) regs[35] = sentinel; // B3, as a caller returning from a function.
@@ -763,8 +772,10 @@ public:
     // changes: memory, the cache and interrupt controllers' registers and every peripheral stay as they were.
     void local_reset(uint32_t entry) {
         uint64_t now = cycles, executed = packets;
+        ungate();
+        uint64_t slept = gated_cycles, sleeps = gated_sleeps;
         reset(entry, 0, false);
-        cycles = now; packets = executed;
+        cycles = now; packets = executed; gated_cycles = slept; gated_sleeps = sleeps;
         recur.stop();
     }
     bool valid(const Packet &packet) const {
@@ -1880,7 +1891,10 @@ public:
             case C6_DMV: put(c, (uint64_t(value(a)) << 32) | value(b)); break;
             case C6_SWE: software_exception = true; break;
             case C6_SWENR: software_exception = true; no_return = true; break;
-            case C6_IDLE: idling = true; break;
+            case C6_IDLE:
+                idling = true;
+                if (board.megpd() && !gated) { gated = true; gate_start = cycles; gated_sleeps++; }
+                break;
             // SPRUFE8B MAXU4 / MINU4: per unsigned byte, the larger / smaller of src1 and src2; no delay slots.
             case C6_MAXU4: case C6_MINU4: {
                 uint32_t x = value(a), y = value(b), r = 0;
@@ -2535,7 +2549,7 @@ public:
             // The loop buffer goes idle, unless it is reloading: then program fetch stops instead.
             if (reload_pending) reload_landed = true;
             else { loop_active = false; loop.reload = false; draining.clear(); }
-            idle = 0; idling = false; // SPRUFE8B 4.4.2: a completed branch terminates a multicycle NOP.
+            idle = 0; ungate(); idling = false; // SPRUFE8B 4.4.2: a completed branch terminates a multicycle NOP.
             if (stop_on_return && pc == return_address) status = C6_RETURNED;
         }
         if (interrupt_due && cycles >= interrupt_due) {
@@ -2706,6 +2720,7 @@ public:
         bool blocked = !branches.empty() || cycles < interrupt_blocked_until || loop.reload;
         for (const auto &buffer : draining) blocked |= cycles - buffer.start < buffer.end;
         bool in_loop = loop_active || !draining.empty() || (loop_resume && loop_resume_pc == pc);
+        ungate();
         regs[70] = pc;
         regs[82] = (regs[72] & 0x7fffu) | (blocked ? 0x8000u : 0) | (in_loop ? 0x4000u : 0) | 0x10000u;
         regs[72] = (regs[72] & ~0x42cbu) | 0x400;
@@ -2723,6 +2738,7 @@ public:
     bool enter_interrupt() {
         if (!interruptible()) return false;
         unsigned number = std::countr_zero(regs[65] & regs[66] & 0xfff0);
+        ungate();
         regs[69] = pc; regs[81] = regs[72];
         if (loop_resume) { if (loop_resume_pc == pc) { regs[81] |= 0x4000; loop_interrupt_count++; } loop_resume = false; }
         regs[72] = (regs[72] & ~0x44cbu) | 0x200;
@@ -3590,6 +3606,13 @@ int c6_fast_forward_stats(void *handle, uint64_t *fields) {
     });
 }
 uint64_t c6_interrupt_count(void *handle) { return static_cast<Machine *>(handle)->interrupt_count; }
+int c6_megamodule_sleep(void *handle, uint64_t *fields) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] {
+        fields[0] = m->gated; fields[1] = m->gated_sleeps;
+        fields[2] = m->gated_cycles + (m->gated ? m->cycles - m->gate_start : 0);
+    });
+}
 uint64_t c6_exception_count(void *handle, uint32_t blocked) {
     auto m = static_cast<Machine *>(handle); return blocked ? m->exception_blocked_count : m->exception_count;
 }

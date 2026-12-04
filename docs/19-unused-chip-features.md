@@ -32,7 +32,8 @@ Three checks, all of which a block must pass to be listed as unused:
    emulator faults on an access to a block it does not model.
 3. **Power module left off.** After the SmplTrek start-up the modules in the Enable state are PSC0 0, 1, 4, 5, 9
    (EDMA3_0 CC and TC0, SPI0, MMC/SD0, UART0) and PSC1 3, 6, 7, 10, 12 (GPIO, DDR2, McASP0, SPI1, UART1), besides
-   the ones the TRM lists as enabled at reset. USB0 (PSC1 1) is enabled later, when a cable is attached. Lofi-12 XT
+   the ones the TRM lists as enabled at reset. USB0 (PSC1 1) is enabled later in the start-up, cable or not (3.6 s in; corrected 2026-12-04, see
+   `01-platform-map.md`, "USB": this line used to say "when a cable is attached", which no run showed). Lofi-12 XT
    and CyDrums gave the same list, CyDrums without UART0 in its shorter run. The emulator starts each module in
    the TRM's reset state except DDR2 and GPIO, which the bootloader is assumed to have enabled.
 

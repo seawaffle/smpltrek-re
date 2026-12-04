@@ -1706,6 +1706,28 @@ STRATA's own figures for that function are 8.48 and 0.53 (its replay of the one 
 host engine under cachegrind). The next functions here are its long delay (0.47) and classic reverb (0.43).
 The peak audio load was the same in both runs (144,062 and 144,064 cycles), as it must be with no cost charged.
 
+## Megamodule power-down at IDLE (2026-12-04)
+
+No stock firmware writes PDCCMD (`docs/19-unused-chip-features.md`); this is for firmware that wants the
+megamodule's clock gated while it sleeps. From the manuals only, nothing measured on a unit.
+
+- **PDCCMD** at `0x01810000` (SPRUFK5A 9.3): bit 16 is MEGPD, bits 15-0 read 1, the rest 0. Reset value
+  `0x0000FFFF`.
+- **With MEGPD set, an `IDLE` powers the megamodule down** until an interrupt or exception is taken (9.2.5).
+  With it clear, `IDLE` is as before and nothing below applies.
+- **TSCL and TSCH do not count while it is powered down.** SPRUFE8B 2.9.14.3 lists "when the CPU is fully
+  powered down" as a case where counting is disabled. A plain `IDLE` does not stop the counter here, as before
+  (Enaga's time base is TSCL across `IDLE`; that it keeps time on a unit is Enaga's observation, not checked
+  here).
+- Everything else runs on: timers, peripherals, DMA. Guest time (`cycles`) is unchanged, so a run with MEGPD set
+  takes the same interrupts at the same cycles as one without; only TSCL differs.
+- `cpu.megamodule_sleep()` gives `asleep`, the number of `sleeps` and the `cycles` spent in them, which is the
+  share of time a firmware would have the megamodule off.
+
+Two readings of the manuals that a unit has to confirm are in
+[What the model assumes without stopping](#what-the-model-assumes-without-stopping): the counter goes on from
+where it stopped, and waking costs no extra time.
+
 ## Backlog
 
 - **Panel MCU stream cost and detail.** The stream above costs about 40% of speed. What is left
@@ -1740,6 +1762,7 @@ differently. Each needs the unit to settle.
 | A watchdog reset switches the unit off; the watchdog counts only once active and with `ENAMODE12` set; `TGCR` and `TCR` are write-protected while it is active | SPRUH79C 29.1.6 is silent on the last three; the power hold is GP4[11], an input after a chip reset ([Hardware watchdog](#hardware-watchdog-2026-11-30)) | firmware that arms TIMER64P1's watchdog (Enaga) |
 | An EXCEP edge is latched in `EFR.EXF` while `XEN` or `NMIE` is clear, and taken when they are set | SPRUFE8B 6.3.2 lists the flag and the enables as separate conditions; not stated outright ([External exceptions](#external-exceptions-2026-11-30)) | firmware that routes an event to EXCEP (Enaga) |
 | At or above the trigger level a UART's receiver time-out raises its event again, and IIR reads data-ready | SPRUH79C Table 30-11: "the interrupt is asserted again"; how that reaches the interrupt controller is not stated ([UART receiver time-out](#uart-receiver-time-out-and-stopping-at-an-event-2026-12-04)) | a firmware that leaves the FIFO at its trigger level for four character times; none seen |
+| After a megamodule power-down (`IDLE` with MEGPD set) TSCL goes on counting from where it stopped, with no write to TSCL needed, and the interrupt that wakes it is taken with the usual delay | SPRUFE8B 2.9.14.3 says counting is disabled while the CPU is fully powered down, not what the count is afterwards; SPRUFK5A 9.2.5 gives no wake-up time ([Megamodule power-down](#megamodule-power-down-at-idle-2026-12-04)) | a firmware that sets MEGPD: its TSCL after a sleep, and its interrupt latency out of one |
 | A period written to a running timer applies at once | the unit kept its period through 4,096 writes (M3 N4); when it takes one up is not known | none of the stock images in the stock checks; the diagnostic image's N4 |
 | The delay from an interrupt's request to its handler follows the core's own rule | on the unit it varies with the loop position by up to five cycles in another pattern (M3 N3: a repeat of six where the core gives five); period and loop length agree | code that depends on the exact cycle of an interrupt |
 | `EVTFLAG0`-`3` hold only events the models raise | the unit showed `0000011B`, `21000010`, `00000000`, `94000001` under the diagnostic image, here `0`, `00000010`, `0`, `0`; which are left by the boot loader is not known | code that polls event flags |

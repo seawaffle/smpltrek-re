@@ -1614,6 +1614,39 @@ class Board(unittest.TestCase):
             cpu.run(110)
             self.assertEqual(cpu.cache_model_stats()["total"], total)
 
+    def test_idle_with_megpd_powers_the_megamodule_down_and_the_cycle_counter_stops(self):
+        # SPRUFK5A 9.2.5, 9.3: PDCCMD at 0x01810000, MEGPD bit 16, bits 15-0 read 1; with MEGPD set an IDLE powers
+        # the megamodule down until an enabled interrupt. SPRUFE8B 2.9.14.3: the time stamp counter does not count
+        # while the CPU is fully powered down. That it goes on from where it was is this model's reading.
+        program = ["mvc .S2 b0,tscl", "idle", "b .S1 00001004", "nop 5"]
+        handler = ["mvc .S2 tscl,b5", "add .L1 1,a8,a8", "b .S2 irp", "nop 5"]
+        results = {}
+        for megpd in (False, True):
+            with self.machine() as cpu:
+                for index, text in enumerate(program):
+                    address = 0x1000 + index * 4
+                    cpu.install(address, address + 4, False, address & ~31, 32, (Instruction * 1)(instruction(address, text)))
+                cpu.map(0x2000, 4096, 7)
+                self.install_handler(cpu, 4, handler)
+                cpu.set_register("istp", 0x2000); cpu.set_register("ier", 0x12); cpu.set_register("csr", 0x101)
+                self.put(cpu, 0x01800104, 4)              # TIMER64P0's low half -> CPU interrupt 4
+                self.put(cpu, 0x01c20018, 1000); self.put(cpu, 0x01c20024, 5); self.put(cpu, 0x01c20020, 0x80)
+                self.assertEqual(self.get(cpu, 0x01810000), 0x0000ffff)
+                self.put(cpu, 0x01810000, 0xffffffff if megpd else 0)
+                self.assertEqual(self.get(cpu, 0x01810000), 0x0001ffff if megpd else 0x0000ffff)
+                start = cpu.state()["cycles"]
+                state = cpu.run_until(200000, interrupt=4, count=10)
+                self.assertEqual(state["status"], "stopped")
+                cpu.run(20)                               # the tenth handler has read TSCL
+                state = cpu.state()
+                results[megpd] = (state["cycles"] - start, state["registers"]["b5"], state["registers"]["a8"], cpu.megamodule_sleep())
+        awake, asleep = results[False], results[True]
+        self.assertEqual((awake[0], awake[2]), (asleep[0], asleep[2]))    # the same run otherwise
+        self.assertEqual(awake[3], dict(asleep=False, sleeps=0, cycles=0))
+        self.assertEqual(asleep[3]["sleeps"], 10)
+        self.assertEqual(asleep[1], awake[1] - asleep[3]["cycles"])       # TSCL fell behind by the time slept
+        self.assertGreater(asleep[3]["cycles"], 0.95 * awake[1])
+
     def test_panel_stream_sends_every_channel_in_the_units_order_at_the_measured_rate(self):
         # M1 bench D1, D2: 4192-4196 messages a second whether or not a pad is touched, 262 a second on one
         # channel. M2 P1: the channels come in the order 0 4 3 7 B D A E F 2 1 5 9 6 8 C. Even spacing and the

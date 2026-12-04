@@ -1660,6 +1660,31 @@ and the USB-MIDI class block `0xC162D774`-`0xC162DFDA`; only moved data addresse
 MIDIStreamUSB and USBAudioEnvetReceiver virtuals (and HAL::SDDriver's) also match in all three (func_match
 similarity >= 0.9).
 
+**USB0 is switched on at start-up with no cable in; nothing watches for a cable while it is off (simulated,
+2026-12-04).** All thirteen updates were started in the emulator with a blank card and no cable, with GP3[7] high
+and (3.2.174) low:
+
+| Update | PSC1 module 1 Enable | SOFTCONN set |
+|---|---|---|
+| SmplTrek 1.0.65 to 3.2.174 (all eight), CyDrums 1.1.84 | 3.6 s | 3.7 s |
+| CyDrums 2.0.97 beta | 3.64 s | 3.86 s |
+| Lofi-12 XT 1.1.156 / 1.2.179 / 1.5.205 | 5.44 / 5.42 / 5.08 s | 100 ms later |
+
+- The sequence in 3.2.174, from a register capture, is StarterWare's device start: `PSCModuleControl` enables the
+  module (`0xC1686A70`), `USBReset` (`0xC15E1F84`), CFGCHIP2 = `0x00020972`, SOFTCONN cleared, the interrupt mask
+  set to `0x01FF1E1F`, and SOFTCONN set 100 ms later.
+- After that, with no cable, the firmware makes no access in the next 5 s to USB0's wrapper and common registers
+  (`0x01E00000`-`0x3F`, `0x01E00400`-`0x47F`), CFGCHIP2 or PSC1 module 1: no poll of VBUS or DEVCTL. A cable is noticed by USB0 itself (the bus reset interrupt). GP3[7]
+  made no difference.
+- With a cable plugged in at 9 s, in the eleven SmplTrek and Lofi-12 XT runs the host's port is enabled within
+  400 ms (the pull-up was seen and the bus reset completed).
+- The only time stock has USB0 off after start-up is the reset in card-reader mode, which cycles the module
+  through Disable (`emulator/README.md`, "Backlog").
+- So a firmware that starts USB0 at boot does what stock does. Whether the chip offers a cable signal with the
+  module off (CFGCHIP2's USB0VBUSSENSE, say) is not known and stock does not use one.
+- Open: both CyDrums runs stop after the cable goes in, at a read of `0x01E03200` that the USB model does not hold
+  (PC `0xC2534C0C` in 1.1.84, `0xC25AD46C` in 2.0.97). Not looked into.
+
 Origin. The interrupt path is TI StarterWare 1.20.04.01 usblib: `USB0DeviceIntHandler` has the body of
 `usblib/device/usbdhandler.c` (C6748 branch: INTR_SRC 0x01E00020, clear 0x01E00028, IntEventClear(19),
 `USBDeviceIntHandlerInternal(0, status, NULL)`, END_OF_INTR 0x01E0003C), and `USBDeviceIntHandlerInternal` follows
