@@ -285,6 +285,7 @@ bool Board::device(uint32_t address, uint32_t size) const {
         (address >= I2C0 && uint64_t(address) + size <= I2C0 + 0x60) ||
         (address >= USB0 && uint64_t(address) + size <= USB0 + 0x10000) ||
         (address >= MCASP0 && uint64_t(address) + size <= MCASP0 + 0x300) ||
+        (address >= MCASP0 + 0x1000 && uint64_t(address) + size <= MCASP0 + 0x1020) ||
         (address >= MCASP0 + 0x2000 && uint64_t(address) + size <= MCASP0 + 0x2004) ||
         (address >= GPIO && uint64_t(address) + size <= GPIO + 0xd8)) return true;
     for (auto base : TIMER) if (address >= base && uint64_t(address) + size <= base + 0x80) return true;

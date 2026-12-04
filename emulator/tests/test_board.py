@@ -862,6 +862,60 @@ class Board(unittest.TestCase):
         self.assertEqual(snapshots[0], snapshots[1])
         self.assertEqual(snapshots[0], snapshots[2])
 
+    def test_mcasp_audio_fifo_plays_and_records_eight_words_an_event_as_without_it(self):
+        # SPRUH79C 23.0.21.3.4, 23.1.44-48: AFIFOREV 0x1000, WFIFOCTL 0x1010, WFIFOSTS 0x1014, RFIFOCTL 0x1018,
+        # RFIFOSTS 0x101C; 64 words each way; an event to the host for every xNUMEVT words.
+        WORDS = 32
+        played = [(index * 0x01010101 + 0x80000001) & 0xffffffff for index in range(WORDS)]
+        adc = [0x80000000, 0, 0x12345678, 0xffffffff]
+        results = {}
+        for fifo in (False, True):
+            with self.subTest(fifo=fifo), self.machine() as cpu:
+                base = self.configure_mcasp(cpu)
+                self.enable_module(cpu, 0x01c10000, 0)
+                cpu.map(0x4000, 8192, 3)
+                cpu.audio_input(struct.pack("<4I", *adc), loop=True)
+                cpu.write(0x4000, struct.pack(f"<{WORDS}I", *played))
+                self.assertEqual([self.get(cpu, base + offset) for offset in (0x1000, 0x1010, 0x1014, 0x1018, 0x101c)],
+                                 [0x44311100, 0x1004, 0, 0x1004, 0])
+                per_event = 8 if fifo else 1
+                # Constant-address data port, 32-bit words. With the FIFO: AB-synchronised, 8 words an event.
+                for param, receive in ((0, True), (1, False)):
+                    opt = (0x100201 if receive else 0x101202) | (4 if fifo else 0)
+                    src, dst = (base + 0x2000, 0x5000) if receive else (0x4000, base + 0x2000)
+                    step = per_event * 4 if fifo else 4
+                    indices, frame = (0x40000, step << 16) if receive else (4, step)
+                    counts = (per_event << 16 | 4, WORDS // per_event) if fifo else (0x10004, WORDS)
+                    words = [opt, src, counts[0], dst, indices, 0x1ffff if not fifo else 0xffff, frame, counts[1]]
+                    for index, value in enumerate(words):
+                        self.put(cpu, 0x01c04000 + param * 32 + index * 4, value)
+                if fifo:
+                    with self.assertRaisesRegex(ValueError, "one serialiser"):
+                        self.put(cpu, base + 0x1010, 0x10802)
+                    for offset in (0x1010, 0x1018):
+                        self.put(cpu, base + offset, 0x0801)      # 8 words an event, 1 word a transfer
+                        self.put(cpu, base + offset, 0x10801)     # then enable
+                self.put(cpu, 0x01c01030, 3)
+                self.put(cpu, base + 0x44, 0x606)
+                cpu.run(1)
+                if fifo:        # the empty write FIFO asked at once and went on asking while it had room for 8:
+                    self.assertEqual(self.get(cpu, base + 0x1014), WORDS - 1)   # all 32 came; one is in the serialiser
+                self.put(cpu, base + 0x44, 0x1e1e)
+                first = (cpu.state()["cycles"] // 7750 + 1) * 7750 + 3875
+                cpu.run(first + (WORDS - 1) * 3875 - cpu.state()["cycles"])
+                data, state = cpu.audio_output()
+                self.assertEqual((state["transmitted_words"], state["received_words"], state["underruns"], state["overruns"]),
+                                 (WORDS, WORDS, 0, 0))
+                self.assertEqual(self.get(cpu, 0x01c00300), 0)    # no EDMA event missed
+                results[fifo] = (data, cpu.read(0x5000, WORDS * 4), state["first_capture_cycle"], state["last_capture_cycle"])
+                if fifo:
+                    self.assertEqual(self.get(cpu, base + 0x101c), 0)
+                    self.put(cpu, base + 0x1010, 0x0801)          # disabling flushes
+                    self.assertEqual(self.get(cpu, base + 0x1014), 0)
+        self.assertEqual(results[True][0], struct.pack(f"<{WORDS}I", *played))
+        self.assertEqual(results[True][1], struct.pack("<4I", *adc) * (WORDS // 4))
+        self.assertEqual(results[True], results[False])
+
     def test_mcasp_finite_adc_input_pads_eof_and_stays_still_with_receiver_reset(self):
         with self.machine() as cpu:
             for data in (b"", bytes(4), bytes(12)):

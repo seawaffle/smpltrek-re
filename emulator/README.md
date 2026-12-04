@@ -1724,6 +1724,26 @@ STRATA's own figures for that function are 8.48 and 0.53 (its replay of the one 
 host engine under cachegrind). The next functions here are its long delay (0.47) and classic reverb (0.43).
 The peak audio load was the same in both runs (144,062 and 144,064 cycles), as it must be with no cost charged.
 
+## McASP0 audio FIFO (2026-12-04)
+
+No stock firmware touches it (`docs/19-unused-chip-features.md`); this is for firmware that wants slack between
+the serialisers and its DMA. From SPRUH79C 23.0.21.3.4 and 23.1.44 to 23.1.48, nothing measured on a unit.
+
+- **Registers:** AFIFOREV `0x01D01000` (`0x44311100`), WFIFOCTL `0x1010`, WFIFOSTS `0x1014`, RFIFOCTL `0x1018`,
+  RFIFOSTS `0x101C`. The control registers reset to `0x1004`. Each FIFO holds 64 words.
+- **Write FIFO enabled (WENA):** words written to the data port (`0x01D02000`) go into the FIFO, and the FIFO
+  feeds the transmit serialiser a word each time the McASP asks. A word written to a full FIFO is discarded.
+- **Read FIFO enabled (RENA):** each received word goes into the FIFO, and the data port reads from it.
+- **Event pacing:** the write FIFO raises the transmit EDMA event when it has room for WNUMEVT words, and again
+  only after that many have been written; the read FIFO raises the receive event when it holds RNUMEVT words,
+  and again only after that many have been read. So an empty write FIFO asks at once and keeps asking until it
+  is full.
+- With a FIFO disabled the McASP's own request goes straight to the EDMA, as before. Disabling flushes.
+- **Limit:** this board profile has one transmit and one receive serialiser, so WNUMDMA and RNUMDMA must be 1;
+  enabling a FIFO with another value stops the run.
+- `tests/test_board.py` plays and records 32 words at 8 words an event through both FIFOs and gets the same
+  words at the same cycles as with one word an event and no FIFO.
+
 ## Megamodule power-down at IDLE (2026-12-04)
 
 No stock firmware writes PDCCMD (`docs/19-unused-chip-features.md`); this is for firmware that wants the

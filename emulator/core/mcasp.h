@@ -16,6 +16,12 @@ class Mcasp {
     uint32_t tx_slot = 0, rx_slot = 0;
     bool tx_notified = false, rx_notified = false, irq = false;
     bool tx_failed = false;
+    // The audio FIFO between the data port and the serialisers (SPRUH79C 23.0.21.3.4, 23.1.44-48): 64 words each
+    // way. `owed` is what is left of the words the host was last asked for (WNUMEVT, RNUMEVT).
+    static constexpr size_t AFIFO_WORDS = 64;
+    uint32_t wfifoctl = 0x1004, rfifoctl = 0x1004, write_owed = 0, read_owed = 0;
+    std::deque<uint32_t> wfifo, rfifo;
+    void pump();
     std::vector<uint32_t> input;
     uint64_t input_words = 0, padding_words = 0, nonzero_input_words = 0;
     uint32_t input_position = 0;
