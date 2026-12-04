@@ -137,7 +137,7 @@ private:
     std::array<Endpoint, 5> endpoints{};
     std::array<uint8_t, 4096> ram{};
     Host host;
-    uint32_t mode = 0, scheduler = 0, link_size = 0;
+    uint32_t mode = 0, scheduler = 0, link_size = 0, never_pending = 0;
     std::array<uint32_t, 4> rndis_size{}, tx_channel{}, rx_channel{}, rx_queues_a{}, rx_queues_b{};
     std::array<uint32_t, 64> schedule{};
     std::array<uint32_t, 2> link_base{};
