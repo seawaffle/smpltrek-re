@@ -1561,7 +1561,7 @@ StarterWare numbering, bank * 16 + pin + 1, GPIO base 0x01E26000):
 |---|---|
 | GP3[0] | power key, active low: held at power-on (`power_on_check`), held over 1 s to switch off (`power_key_poll`) |
 | GP4[11] | power hold: `power_on_check` writes 1 once the key has been held about 0.5 s; `power_hold_release` writes 0, which is the last thing the power-off sequence does (inference: the supply latch) |
-| GP3[7] | power source: `power_source_read` returns 2 when high, else 1; the battery level is only used while it is 2 (inference: 2 = on batteries) |
+| GP3[7] | power source: `power_source_read` returns 2 when high, else 1; the battery level is only used while it is 2 (inference: 2 = on batteries). **Device** (Enaga's unit session 17, 2026-12-05): a SmplTrek on wall power read 0 at every reading, with a computer's USB cable in or out. That agrees with the inference and shows the pin does not follow a data cable; nobody has read it on batteries yet |
 | panel analogue channel 15 | battery voltage: `g_ad_controller_uart`+66, sampled by `battery_sample` (pads use channels 0-14) |
 
 Who calls what. `IOObserver::run` (the 1 ms input poll, same code in all three: region_diff shows only moved data,
@@ -1680,8 +1680,11 @@ and (3.2.174) low:
   400 ms (the pull-up was seen and the bus reset completed).
 - The only time stock has USB0 off after start-up is the reset in card-reader mode, which cycles the module
   through Disable (`emulator/README.md`, "Backlog").
-- So a firmware that starts USB0 at boot does what stock does. Whether the chip offers a cable signal with the
-  module off (CFGCHIP2's USB0VBUSSENSE, say) is not known and stock does not use one.
+- So a firmware that starts USB0 at boot does what stock does. Stock uses no cable signal with the module off.
+  **Device** (Enaga's unit session 17, 2026-12-05): the chip has one. With PSC1 module 1 gated, the PHY up and
+  CFGCHIP2's USB0VBDTCTEN set, USB0VBUSSENSE (bit 16) read 1 with the cable in, bounced about 27 times within a
+  millisecond at the unplug, settled at 0 and read 1 again at the replug. With the PHY powered down as well it
+  was not tried, and no supply current was measured.
 - CyDrums starts in card-reader mode with a blank card (it programs the USB DMA at 3.8 s), so with a cable in it
   enumerates as a mass-storage device (`2fd7:0009`). On every USB interrupt its DMA driver reads the interrupt
   distributor's starvation status at `0x01E03200` (`CppiDmaGetINTD0Status` at `0xC2534BE8` in 1.1.84, StarterWare's

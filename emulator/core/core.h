@@ -118,6 +118,11 @@ int c6_stop_at(void *machine, uint32_t kind, uint32_t number, uint64_t count);
    the CPU interrupt the accesses ran in (the outermost if they nest), 0 for none. Call it with capacity 0 for the
    row count. */
 int c6_cache_model(void *machine, uint32_t enabled);
+/* Where the model's caches and memory differ. kind 0: written lines dropped by an invalidate with no writeback since
+   the model was turned on (their data is gone on the chip); fields[3] = lines, bytes, addresses returned (the first
+   256). kind 1: lines in [begin, end) (end 0: to the top) still holding written data that has not reached memory;
+   each address has bit 0 set for an L2 line and clear for an L1D line. */
+int c6_cache_model_lines(void *machine, uint32_t kind, uint32_t begin, uint32_t end, uint32_t *lines, uint32_t capacity, uint64_t *fields);
 int c6_cache_model_stats(void *machine, uint32_t *pcs, uint32_t *interrupts, uint64_t *rows, uint32_t capacity, uint64_t *fields);
 /* Timer64P1 as the watchdog. fields[9]: state (0 not in watchdog mode, 1 initial, 2 pre-active, 3 active,
    4 service: A5C6 written and DA7E awaited, 5 timed out), services (A5C6 then DA7E while active), the cycle of the

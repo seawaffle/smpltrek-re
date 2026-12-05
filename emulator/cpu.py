@@ -54,6 +54,7 @@ class CPU:
             "breakpoint": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32]),
             "stop_at": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint64]),
             "cache_model": (C.c_int, [C.c_void_p, C.c_uint32]),
+            "cache_model_lines": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32, C.POINTER(C.c_uint64)]),
             "cache_model_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.POINTER(C.c_uint64), C.c_uint32, C.POINTER(C.c_uint64)]),
             "watchdog_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "enable_board": (C.c_int, [C.c_void_p]),
@@ -474,6 +475,24 @@ class CPU:
         The guest sees no difference and no cycle is charged; the run is slower (no compiled blocks)."""
         self.ensure_open()
         self.checked(self.lib.c6_cache_model(self.handle, bool(enabled)))
+
+    def cache_model_lost(self):
+        """Written cache lines the guest dropped with an invalidate that writes nothing back, since the model was
+        turned on: `lines`, `bytes`, and `addresses` (the first 256). On the chip that data never reached memory;
+        the emulator's memory is coherent, so the guest here reads what it wrote and carries on."""
+        self.ensure_open()
+        lines = (C.c_uint32 * 256)(); fields = (C.c_uint64 * 3)()
+        self.checked(self.lib.c6_cache_model_lines(self.handle, 0, 0, 0, lines, 256, fields))
+        return dict(lines=fields[0], bytes=fields[1], addresses=list(lines[:fields[2]]))
+
+    def cache_model_dirty(self, begin=0, end=0):
+        """Cache lines in [begin, end) that hold written data not yet in memory: [(address, "L1D" or "L2")]. A read
+        of that memory by anything but the CPU (a DMA, another core), or by the CPU after an invalidate, would not
+        see the data."""
+        self.ensure_open()
+        lines = (C.c_uint32 * 8192)(); fields = (C.c_uint64 * 3)()
+        self.checked(self.lib.c6_cache_model_lines(self.handle, 1, begin, end, lines, 8192, fields))
+        return [(value & ~1, "L2" if value & 1 else "L1D") for value in lines[:min(fields[2], 8192)]]
 
     def cache_model_stats(self):
         """`rows`: one dict per fetch packet address (`pc`) and context (`interrupt`: the CPU interrupt the accesses
