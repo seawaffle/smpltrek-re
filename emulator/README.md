@@ -1456,7 +1456,9 @@ and checked against what that app's unit sessions reported. `core/pru.h` has the
 | instruction RAM 0, 1 | 0x01C38000, 0x01C3C000 | 4 KiB each |
 
 - **Power:** PSC0 module 13. Off: the cores get no clock and do not run. The DSP's own accesses to the range are
-  carried out and recorded as PSC violations, as for the UARTs. A module reset (SwRstDisable or SyncReset) stops
+  carried out and recorded as PSC violations, as for the UARTs (and at no cost in time, which is what a unit
+  does: a read of UART2's LCR took 57 to 62 cycles from the DSP and 60 to 62 from a PRU with its module enabled,
+  gated or in SwRstDisable; Enaga's unit session 17). A module reset (SwRstDisable or SyncReset) stops
   both cores and resets their control registers; the RAMs keep their contents (assumed).
 - **Gaps:** anything between or past the blocks reads 0 and takes no write, counted in
   `pru_state()["dsp_strays"]`. The unit read 0 at data RAM 0 + 0x200. The PRU interrupt controller (+0x4000) is
@@ -1737,32 +1739,74 @@ and `text(..., interrupt=n)` keep to one of them, so the misses of an audio call
 main loop's. A handler that never returns with `B IRP` is not seen to end; nothing here depends on that for
 Enaga or stock.
 
-`cache_report.estimate(counts, costs)` turns counts into the cycles they would add on the chip. **The costs are
-not measured.** `cache_report.ASSUMED_COSTS` is 196 cycles for an L2 miss and for an L2 writeback and 10 for an
-L1D miss served by L2:
+`cache_report.estimate(counts, costs)` turns counts into the cycles they would add on the chip; the emulator
+itself still charges none. `cache_report.UNIT_COSTS` are **measured on a SmplTrek** (Enaga's unit session 17,
+2026-12-05: dependent loads in cacheable DDR, interrupts off, timed with TSCL):
 
-- The 196 comes from one unit report: STRATA's HALL added about 40 points of load on a unit, and for that case
-  the model counts 15.8 more trips to DDR a frame (7.84 L2 misses and 7.97 writebacks). 40 points of a 7,750-cycle
-  frame is 3,100 cycles.
-- The 10 is a guess with nothing behind it.
+| Access | Cycles on the unit | Charged by `estimate` |
+|---|---|---|
+| a load that hits L1D | 5.0 | nothing: the emulator's own cost |
+| a load that misses L1D, served by L2 | 18.0 | 13 |
+| a load that misses L2, served by DDR | 143.1 | 138 |
+| the same, replacing a written L2 line | 200.8 | 138, and 58 for the writeback |
+| stores, one a line, missing both, sustained | 187.1 each | 129, and 58 for the writeback |
+| a store that misses L1D and hits L2 | not measured | 0: the write buffer takes it |
 
-The same STRATA runs as above (simulated), in Enaga's audio interrupt (CPU interrupt 8) alone:
+**Checked against a unit (Enaga's `tests/apps/rings`, session 17 build `4f060a6`, simulated here).** The app does
+the same work on eight 64 KiB rings in two layouts, one with every write head in one L2 set:
+
+| | Emulator's own cost | Misses a frame, in the audio interrupt | Estimate | Unit (profiler samples) |
+|---|---|---|---|---|
+| `rings_together` | about 2.3% of the CPU | 8.00 L2 load, 8.00 L2 store, 7.99 writebacks | **35.9%** | **36.2%** |
+| `rings_apart` | about 2.3% | 0.20, 0.25, 0.24 | **3.3%** | **2.8%** |
+| the whole audio load | 4.7% (peak) | | **39.3%** | **40.1%** (average) |
+
+The emulator's own cost per function is half its 4.7% audio load each; the PC sampler did not resolve the two
+functions.
+
+The STRATA runs above, in Enaga's audio interrupt (CPU interrupt 8) alone:
 
 | A frame, in the audio interrupt | rings 64 KiB apart | STRATA's fix |
 |---|---|---|
-| L2 misses | 9.94 | 2.29 |
+| L2 load misses | 1.12 | 1.29 |
+| L2 store misses | 8.82 | 1.00 |
 | L2 writebacks | 9.00 | 1.21 |
-| L1D misses | 75.3 | 75.2 |
-| Estimated cycles added, at the assumed costs | 4,465 (57.6 points) | 1,438 (18.6 points) |
+| L1D load misses served by L2 | 8.22 | 8.01 |
+| L1D store misses served by L2 (charged nothing) | 57.2 | 64.9 |
+| Estimated cycles added, at the unit's costs | 1,921 (24.8 points) | 481 (6.2 points) |
 | The emulator's own peak load | 29.0 points | 29.0 points |
 
-- The difference between the columns, 39 points, is the unit's 40 by construction: that is where the cost came
-  from. It is not a confirmation.
-- What is new is the right-hand column: with the fix, the estimate puts the unit at about 48 points where the
-  emulator says 29, a factor of 1.6. STRATA's notes give its unit readings as 1.2 to 2.4 times its emulator
-  figures. Over half of those 18.6 points come from L1D misses at the guessed 10 cycles, so the figure moves
-  with that guess.
-- The main loop's misses (interrupt 0) would add 2.9 points and are not part of an audio load.
+- The estimate for HALL's fix is 18.6 points, where the one unit report said "about 40" (one reading of the
+  load, with pads playing). The rings app, which isolates the same clash, agrees with its unit figures to within
+  a point, so the costs are trusted and the rest of HALL's gap is not explained.
+- With the fix the estimate puts the unit at about 35 points where the emulator says 29.
+- 60 or so stores a frame miss L1D and hit L2. They are charged nothing because that case was not measured; if
+  the write buffer makes them cost anything, both columns rise together.
+- The main loop's misses (interrupt 0) would add 0.7 points and are not part of an audio load.
+
+### What reaches memory (2026-12-05)
+
+The emulator's memory is always coherent, so a guest that forgets to write a cache back, or invalidates what
+it has written, still reads the right data here and fails only on a unit. With the model on:
+
+- `cpu.cache_model_lost()` lists written lines the guest dropped with an invalidate that writes nothing back
+  (L1DINV, L2INV, L1DIBAR, L2IBAR): `lines`, `bytes` and the first 256 `addresses`. On the chip that data is gone.
+- `cpu.cache_model_dirty(begin, end)` lists lines that still hold written data not yet in memory. Anything
+  that reads that memory behind the cache (a DMA, another core, or the CPU after an invalidate) would not see it.
+
+## On-chip memory taken by a cache (2026-12-05)
+
+L2 (256 KiB at `0x00800000` and `0x11800000`), L1P and L1D (32 KiB each at `0x00E00000`, `0x00F00000` and their
+`0x11` addresses) are RAM only as far as their cache leaves them: a cache takes its memory from the top down
+(SPRUFK5A 3.3 for L1D, likewise L1P and L2). **A CPU load or store to the part a cache has taken now stops the
+run.** What the chip does with such an access is not documented. The host's `read()` and `write()`, the DMA and
+the PRUs are not checked.
+
+- Why: Lofi-12 XT 1.5.205, started by Enaga with L1D all cache, crashed on a unit and ran here. Its start-up
+  writes initialised data to L1D RAM at `0x11F00000` (record 5 of its `.cinit`, up to `0x11F03004`) before it sets
+  its own cache sizes, so it relies on the bootloader's L1DCFG = 3 (16 KiB of cache, 16 KiB of RAM; measured,
+  M1 bench B1). Every one of the thirteen updates has such a record.
+- The stock checks start from the bootloader's cache state and are unchanged.
 
 ## EDMA3_0's queues and transfer controllers; TIM34 (2026-12-04)
 
@@ -1806,7 +1850,8 @@ the serialisers and its DMA. From SPRUH79C 23.0.21.3.4 and 23.1.44 to 23.1.48, n
 ## Megamodule power-down at IDLE (2026-12-04)
 
 No stock firmware writes PDCCMD (`docs/19-unused-chip-features.md`); this is for firmware that wants the
-megamodule's clock gated while it sleeps. From the manuals only, nothing measured on a unit.
+megamodule's clock gated while it sleeps. Modelled from the manuals, then measured on a SmplTrek (Enaga's unit
+session 17, 2026-12-05); the measurements are marked.
 
 - **PDCCMD** at `0x01810000` (SPRUFK5A 9.3): bit 16 is MEGPD, bits 15-0 read 1, the rest 0. Reset value
   `0x0000FFFF`.
@@ -1816,14 +1861,17 @@ megamodule's clock gated while it sleeps. From the manuals only, nothing measure
   powered down" as a case where counting is disabled. A plain `IDLE` does not stop the counter here, as before
   (Enaga's time base is TSCL across `IDLE`; that it keeps time on a unit is Enaga's observation, not checked
   here).
-- Everything else runs on: timers, peripherals, DMA. Guest time (`cycles`) is unchanged, so a run with MEGPD set
-  takes the same interrupts at the same cycles as one without; only TSCL differs.
+- **Measured:** TSCL stops during the sleep and carries on afterwards with no write to it (with the sleep on it
+  advanced 25.7 million a second against 372.0 million with it off), and TIMER64P0 runs through the sleep.
+- **Waking takes 667 cycles** (measured: the tick's handler ran 61 to 63 counts of the 24 MHz timer after the
+  period's end out of a sleep and 18 out of a plain `IDLE`, 43 counts or 1.8 us more). The interrupt that ends
+  a sleep is taken that much later; whether TSCL counts during those cycles is not known, and here it does not.
+- Everything else runs on: timers, peripherals, DMA.
+- **Measured, the timers' input:** TIMER64P0 counts 24.000052 MHz against the codec's audio clock over 60 s, and
+  its period is PRD12 + 1 counts.
 - `cpu.megamodule_sleep()` gives `asleep`, the number of `sleeps` and the `cycles` spent in them, which is the
   share of time a firmware would have the megamodule off.
 
-Two readings of the manuals that a unit has to confirm are in
-[What the model assumes without stopping](#what-the-model-assumes-without-stopping): the counter goes on from
-where it stopped, and waking costs no extra time.
 
 ## Backlog
 
@@ -1859,7 +1907,7 @@ differently. Each needs the unit to settle.
 | A watchdog reset switches the unit off; the watchdog counts only once active and with `ENAMODE12` set; `TGCR` and `TCR` are write-protected while it is active | SPRUH79C 29.1.6 is silent on the last three; the power hold is GP4[11], an input after a chip reset ([Hardware watchdog](#hardware-watchdog-2026-11-30)) | firmware that arms TIMER64P1's watchdog (Enaga) |
 | An EXCEP edge is latched in `EFR.EXF` while `XEN` or `NMIE` is clear, and taken when they are set | SPRUFE8B 6.3.2 lists the flag and the enables as separate conditions; not stated outright ([External exceptions](#external-exceptions-2026-11-30)) | firmware that routes an event to EXCEP (Enaga) |
 | At or above the trigger level a UART's receiver time-out raises its event again, and IIR reads data-ready | SPRUH79C Table 30-11: "the interrupt is asserted again"; how that reaches the interrupt controller is not stated ([UART receiver time-out](#uart-receiver-time-out-and-stopping-at-an-event-2026-12-04)) | a firmware that leaves the FIFO at its trigger level for four character times; none seen |
-| After a megamodule power-down (`IDLE` with MEGPD set) TSCL goes on counting from where it stopped, with no write to TSCL needed, and the interrupt that wakes it is taken with the usual delay | SPRUFE8B 2.9.14.3 says counting is disabled while the CPU is fully powered down, not what the count is afterwards; SPRUFK5A 9.2.5 gives no wake-up time ([Megamodule power-down](#megamodule-power-down-at-idle-2026-12-04)) | a firmware that sets MEGPD: its TSCL after a sleep, and its interrupt latency out of one |
+| TSCL does not count during the 667 cycles a megamodule takes to wake | the wake-up time is measured (unit session 17); what TSCL does in it is not ([Megamodule power-down](#megamodule-power-down-at-idle-2026-12-04)) | a firmware that sets MEGPD and times with TSCL across a sleep, by under 2 us a sleep |
 | A UART raises EDMA events only with FCR's DMAMODE1 set, and a receive event only when the FIFO's level rises to the trigger level (not again while it stays at or above it) | SPRUH79C 30.2.9 says "every time the trigger level is reached" and 30.3.5 says always to write DMAMODE1 = 1; what the chip does with it clear is not stated. Stock writes it 0 and uses interrupts | a firmware that takes UART data by EDMA with DMAMODE1 clear, or whose transfer leaves bytes in the FIFO |
 | An EDMA transfer request for a transfer controller whose PSC module is not enabled waits until it is, and is recorded as a PSC violation | SPRUH79C 16.2.11 gives the queue-to-controller mapping; what happens with the controller's clock off is not stated ([EDMA3_0's queues](#edma3_0s-queues-and-transfer-controllers-tim34-2026-12-04)) | a firmware that moves a channel to Q1 without enabling TC1, or uses EDMA with TC0 off; none seen |
 | A period written to a running timer applies at once | the unit kept its period through 4,096 writes (M3 N4); when it takes one up is not known | none of the stock images in the stock checks; the diagnostic image's N4 |

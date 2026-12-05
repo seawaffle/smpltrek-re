@@ -54,25 +54,32 @@ def totals(rows, interrupt=None):
     return {name: sum(row[name] for row in rows if interrupt is None or row["interrupt"] == interrupt) for name in CPU.CACHE_COUNTS}
 
 
-# What a miss costs in CPU cycles. NOT MEASURED. The one figure behind these: STRATA's HALL reverb added about 40
-# points of load on a unit (one report, 2026-12-01), and for that case this model counts 7.84 more L2 misses and
-# 7.97 more L2 writebacks a frame, 15.8 trips to DDR. 40 points of a 7,750-cycle frame is 3,100 cycles, so about
-# 196 cycles a trip. An L1D miss served by L2 is a guess; the unit readings in the emulator README's
-# "Data cache model" will replace all three.
-ASSUMED_COSTS = dict(l1d_miss=10, l2_miss=196, l2_writeback=196)
+# What a miss costs in CPU cycles, measured on a SmplTrek (Enaga's unit session 17, 2026-12-05, `readings cache`:
+# dependent loads in cacheable DDR with interrupts off, timed with TSCL):
+#   a load that hits L1D                      5.0 cycles (the baseline: the emulator already charges it)
+#   a load that misses L1D, served by L2     18.0        -> 13 more
+#   a load that misses L2, served by DDR    143.1        -> 138 more
+#   the same, replacing a written L2 line   200.8        -> a writeback is 58 more
+#   stores, one a line, missing both        187.1 each, sustained: an allocation in L2 and, in the steady state,
+#                                                        a written line replaced -> 129 for the store's own miss
+# Not measured: a store that misses L1D and hits L2. The write buffer takes it, so it is charged nothing here.
+UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=0, l2_load_miss=138, l2_store_miss=129, l2_writeback=58)
+ASSUMED_COSTS = UNIT_COSTS   # the name before the costs were measured
 
 
-def estimate(counts, costs=ASSUMED_COSTS):
+def estimate(counts, costs=UNIT_COSTS):
     """Cycles the misses in `counts` (a row, a function's counts or totals()) would add on the chip, at `costs` a
-    miss. The emulator charges none of it: add this to a load it reports to estimate the unit's."""
-    return ((counts["l1d_load_misses"] + counts["l1d_store_misses"]) * costs["l1d_miss"] +
-            (counts["l2_load_misses"] + counts["l2_store_misses"]) * costs["l2_miss"] +
-            counts["l2_writebacks"] * costs["l2_writeback"])
+    miss. The emulator charges none of it: add this to a load it reports to estimate the unit's. An L2 miss is
+    also an L1D miss in the counts, and is charged only as the L2 miss."""
+    l2_loads, l2_stores = counts["l2_load_misses"], counts["l2_store_misses"]
+    return ((counts["l1d_load_misses"] - l2_loads) * costs["l1d_load_miss"] +
+            (counts["l1d_store_misses"] - l2_stores) * costs["l1d_store_miss"] +
+            l2_loads * costs["l2_load_miss"] + l2_stores * costs["l2_store_miss"] + counts["l2_writebacks"] * costs["l2_writeback"])
 
 
 def text(stats, table, per=1.0, unit="", top=25, interrupt=None, costs=None):
     """A table of the functions with the most L2 misses, each count divided by `per` (frames, blocks, ...). With
-    `interrupt`, only what ran in that CPU interrupt. With `costs` (ASSUMED_COSTS, say), a column of the cycles
+    `interrupt`, only what ran in that CPU interrupt. With `costs` (UNIT_COSTS, say), a column of the cycles
     the misses would add."""
     functions = by_function(stats["rows"], table, interrupt)
     order = sorted(functions, key=lambda name: -(functions[name]["l2_load_misses"] + functions[name]["l2_store_misses"]))
@@ -85,5 +92,5 @@ def text(stats, table, per=1.0, unit="", top=25, interrupt=None, costs=None):
     head = "".join(f"{title:>10}" for title, _ in columns) + (f'{"cycles":>10}' if costs else "") + (f"  per {unit}" if unit else "")
     where = "" if interrupt is None else f", in CPU interrupt {interrupt}" if interrupt else ", outside any interrupt"
     lines = [f'L1D {stats["l1d_bytes"] // 1024} KiB, L2 {stats["l2_bytes"] // 1024} KiB{where}' +
-             (f'; cycles at assumed costs {costs}' if costs else ""), head, line("TOTAL", totals(stats["rows"], interrupt))]
+             (f'; cycles at costs {costs}' if costs else ""), head, line("TOTAL", totals(stats["rows"], interrupt))]
     return "\n".join(lines + [line(name, functions[name]) for name in order[:top]])

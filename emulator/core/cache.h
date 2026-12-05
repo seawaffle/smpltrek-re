@@ -79,7 +79,7 @@ public:
     // A mode change invalidates the cache (SPRUFK5A 3.3.4, 4.3.4).
     void l1d_mode(uint32_t mode) { l1d.resize(l1d_bytes(mode)); }
     void l2_mode(uint32_t mode) { l2.resize(l2_bytes(mode)); l2_ram = l2_bytes(mode) < 262144; }
-    void clear() { rows.clear(); }
+    void clear() { rows.clear(); lost_lines = lost_bytes = 0; lost.clear(); }
     // `interrupt` is the CPU interrupt the access ran in (the outermost, if they nest), 0 outside any.
     void access(uint32_t pc, uint32_t interrupt, uint32_t address, uint32_t size, bool store) {
         Row &row = rows[uint64_t(interrupt) << 32 | pc];
@@ -87,15 +87,38 @@ public:
         uint32_t last = (address + size - 1) & ~63u;
         for (uint32_t at = address & ~63u;; at += 64) { line(row, at, store); if (at == last) break; }
     }
-    // Block and global coherence operations. `keep` is a writeback that leaves the lines valid; an operation on L2
-    // acts on L1D as well (SPRUFK5A Tables 3-4, 3-5, 4-5, 4-6). Written-back data counts nowhere: no instruction
-    // caused it.
-    void coherence(bool level2_too, uint32_t begin, uint64_t end, bool keep) {
-        // An L1D line written back lands in L2 and makes that line dirty if L2 holds it.
-        l1d.invalidate(begin, end, keep, [&](uint32_t at) { if (auto *line = l2.find(at)) line->dirty = true; });
-        if (level2_too) l2.invalidate(begin, end, keep, [](uint32_t) {});
+    // Block and global coherence operations. `keep` is a writeback that leaves the lines valid; `writes_back` is
+    // false for a plain invalidate, which drops what a written line held. An operation on L2 acts on L1D as well
+    // (SPRUFK5A Tables 3-4, 3-5, 4-5, 4-6). Written-back data counts nowhere: no instruction caused it.
+    void coherence(bool level2_too, uint32_t begin, uint64_t end, bool keep, bool writes_back) {
+        auto drop = [&](uint32_t at, uint32_t bytes) {
+            lost_lines++; lost_bytes += bytes;
+            if (lost.size() < 256) lost.push_back(at);
+        };
+        l1d.invalidate(begin, end, keep, [&](uint32_t at) {
+            // Written back, an L1D line lands in L2 and makes that line dirty if L2 holds it; else it goes outside.
+            if (writes_back) { if (auto *line = l2.find(at)) line->dirty = true; }
+            else drop(at, 64);
+        });
+        if (level2_too) l2.invalidate(begin, end, keep, [&](uint32_t at) { if (!writes_back) drop(at, 128); });
     }
+    // Written lines dropped by an invalidate with no writeback: on the chip their data is gone and memory holds
+    // what it held before (the emulator's memory is coherent, so the guest here still reads what it wrote).
+    uint64_t lost_lines = 0, lost_bytes = 0;
+    std::vector<uint32_t> lost; // the first 256 line addresses
     const std::unordered_map<uint64_t, Row> &result() const { return rows; }
+    // Lines holding written data that has not reached memory, within [begin, end): (address, level 1 or 2).
+    std::vector<std::pair<uint32_t, unsigned>> dirty(uint32_t begin, uint64_t end) const {
+        std::vector<std::pair<uint32_t, unsigned>> found;
+        for (unsigned level = 1; level <= 2; level++) {
+            const Level &cache = level == 1 ? l1d : l2;
+            for (const auto &line : cache.lines) {
+                uint64_t at = uint64_t(line.tag - 1) << cache.shift;
+                if (line.tag && line.dirty && at + (1u << cache.shift) > begin && at < end) found.push_back({uint32_t(at), level});
+            }
+        }
+        return found;
+    }
     uint32_t l1d_size() const { return l1d.sets * 2 * 64; }
     uint32_t l2_size() const { return l2.sets * 4 * 128; }
 };

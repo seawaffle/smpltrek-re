@@ -231,7 +231,7 @@ DIR 0x10 + 0x28n, OUT_DATA +0x14, SET_DATA +0x18, CLR_DATA +0x1C, IN_DATA +0x20.
 | GP3[10], [12], [14], [15]; GP5[0], [2], [4], [5], [7], [8] | encoders | inputs |
 | GP2[11] | OLED data (1) / command (0) | output (**device**, D1) |
 | GP3[0] | power key, active low | input (simulated, `analysis/input_map.py`: `power_on_check`) |
-| GP3[7] | power source: high = batteries (inference) | input (static) |
+| GP3[7] | power source: high = batteries (inference). Reads 0 on wall power, with a USB cable in or out (**device**, Enaga's unit session 17); not yet read on batteries | input (static) |
 | GP4[11] | power hold | output, driven 1; latched by the bootloader (**device**, HW-24) |
 | GP7[8] | SYNC IN: edge interrupt, edge = POLARITY IN (see "SYNC IN / SYNC OUT") | input, rising edge at set-up (SET_RIS_TRIG) |
 | GP7[9] | SYNC OUT: 15 ms pulses, 2 per quarter note, level = POLARITY OUT | output, driven 0 at set-up |

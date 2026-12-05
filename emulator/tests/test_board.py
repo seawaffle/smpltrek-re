@@ -1785,10 +1785,72 @@ class Board(unittest.TestCase):
             self.assertEqual(set(cache_report.by_function(stats["rows"], table, interrupt=4)), {"handler"})
             inside = cache_report.totals(stats["rows"], interrupt=4)
             self.assertEqual((inside["loads"], inside["l2_load_misses"]), (4, 1))
-            costs = dict(l1d_miss=10, l2_miss=200, l2_writeback=200)
-            self.assertEqual(cache_report.estimate(inside, costs), 210)   # one L1D miss and one L2 miss
+            costs = dict(l1d_load_miss=10, l1d_store_miss=0, l2_load_miss=200, l2_store_miss=150, l2_writeback=50)
+            self.assertEqual(cache_report.estimate(inside, costs), 200)   # one load that missed both: charged once
+            self.assertEqual(cache_report.estimate(inside), 138)          # at the costs measured on a unit
             report = cache_report.text(stats, table, interrupt=4, costs=costs)
             self.assertIn("in CPU interrupt 4", report); self.assertIn("handler", report); self.assertNotIn("main", report)
+
+    def test_on_chip_memory_taken_by_a_cache_is_not_ram(self):
+        # SPRUFK5A: a cache takes its memory from the top down. L1D is 32 KiB at 0x00F00000 and 0x11F00000, L2
+        # 256 KiB at 0x00800000 and 0x11800000. A CPU access to the part a cache has taken stops the run; the host
+        # can still read it.
+        def machine(texts, l1d, l2=0):
+            cpu = self.machine(texts).__enter__()
+            cpu.map(0x11f00000, 0x8000, 3); cpu.alias(0x00f00000, 0x11f00000, 0x8000)
+            cpu.map(0x11800000, 0x40000, 3); cpu.alias(0x00800000, 0x11800000, 0x40000)
+            self.put(cpu, 0x01840040, l1d); self.put(cpu, 0x01840000, l2)
+            return cpu
+        store, load = ["stw .D1T1 a5,*a4"], ["ldw .D1T1 *a4,a6", "nop 4"]
+        for mode, ram in ((0, 0x8000), (1, 0x7000), (3, 0x4000), (4, 0), (7, 0)):
+            for base in (0x11f00000, 0x00f00000):
+                for offset in (0, 0x3ffc, 0x4000, 0x6ffc, 0x7000, 0x7ffc):
+                    for texts in (store, load):
+                        with self.subTest(mode=mode, address=hex(base + offset), texts=texts), machine(texts, mode) as cpu:
+                            cpu.set_register("a4", base + offset); cpu.set_register("a5", 0x12345678)
+                            if offset < ram:
+                                self.assertEqual(cpu.run(20)["status"], "returned")
+                            else:
+                                with self.assertRaisesRegex(CoreFault, "L1D memory is configured as cache"):
+                                    cpu.run(20)
+                            cpu.read(0x11f00000 + offset, 4)      # the host's read is not the CPU's
+        for mode, ram in ((0, 0x40000), (1, 0x38000), (4, 0)):
+            for offset in (0, 0x37ffc, 0x38000, 0x3fffc):
+                with self.subTest(l2=mode, offset=hex(offset)), machine(store, 0, mode) as cpu:
+                    cpu.set_register("a4", 0x11800000 + offset)
+                    if offset < ram:
+                        self.assertEqual(cpu.run(20)["status"], "returned")
+                    else:
+                        with self.assertRaisesRegex(CoreFault, "L2 memory is configured as cache"):
+                            cpu.run(20)
+        # A size written while running takes effect at once, also for a page already reached directly.
+        with machine(["stw .D1T1 a5,*a4", "stw .D1T1 a5,*a4", "nop 9", "stw .D1T1 a5,*a4"], 0) as cpu:
+            cpu.set_register("a4", 0x11f00000)
+            cpu.run(2)
+            self.put(cpu, 0x01840040, 4)
+            with self.assertRaisesRegex(CoreFault, "L1D memory is configured as cache"):
+                cpu.run(30)
+
+    def test_cache_model_lists_written_lines_that_are_dropped_or_not_yet_in_memory(self):
+        BASE = 0xc0000000
+        with self.machine(["ldw .D2T1 *+b14(0),a5", "nop 4", "stw .D2T1 a5,*+b14(0)", "stw .D2T1 a5,*+b14(4096)"]) as cpu:
+            cpu.map(BASE, 1 << 16, 3)
+            self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840040, 4); self.put(cpu, 0x01848300, 1)
+            cpu.set_register("b14", BASE)
+            cpu.cache_model()
+            cpu.run(100)
+            # The first store hit its line in L1D; the second missed L1D and allocated in L2.
+            self.assertEqual(sorted(cpu.cache_model_dirty()), [(BASE, "L1D"), (BASE + 4096, "L2")])
+            self.assertEqual(cpu.cache_model_dirty(BASE + 64, BASE + 4096), [])
+            self.assertEqual(cpu.cache_model_lost(), dict(lines=0, bytes=0, addresses=[]))
+            self.put(cpu, 0x01844040, BASE); self.put(cpu, 0x01844044, 16)      # L1DWBAR, L1DWWC: written back, kept
+            self.assertEqual(sorted(cpu.cache_model_dirty()), [(BASE, "L2"), (BASE + 4096, "L2")])   # into L2, not memory
+            self.put(cpu, 0x01844010, BASE); self.put(cpu, 0x01844014, 16)      # L2WIBAR, L2WIWC: now it is in memory
+            self.assertEqual(cpu.cache_model_dirty(), [(BASE + 4096, "L2")])
+            self.assertEqual(cpu.cache_model_lost()["lines"], 0)
+            self.put(cpu, 0x01845008, 1)                                        # L2INV: the other line's data is gone
+            self.assertEqual(cpu.cache_model_lost(), dict(lines=1, bytes=128, addresses=[BASE + 4096]))
+            self.assertEqual(cpu.cache_model_dirty(), [])
 
     def test_cache_model_follows_the_guests_cache_registers(self):
         BASE = 0xc0000000
@@ -1856,10 +1918,12 @@ class Board(unittest.TestCase):
                 state = cpu.state()
                 results[megpd] = (state["cycles"] - start, state["registers"]["b5"], state["registers"]["a8"], cpu.megamodule_sleep())
         awake, asleep = results[False], results[True]
-        self.assertEqual((awake[0], awake[2]), (asleep[0], asleep[2]))    # the same run otherwise
+        # Waking takes 667 cycles (unit session 17: the tick's handler ran 43 timer counts later out of a sleep), so
+        # each interrupt is taken that much later; the timer itself is not delayed, so they do not add up.
+        self.assertEqual((asleep[0] - awake[0], awake[2]), (667, asleep[2]))
         self.assertEqual(awake[3], dict(asleep=False, sleeps=0, cycles=0))
         self.assertEqual(asleep[3]["sleeps"], 10)
-        self.assertEqual(asleep[1], awake[1] - asleep[3]["cycles"])       # TSCL fell behind by the time slept
+        self.assertEqual(asleep[1], awake[1] + 667 - asleep[3]["cycles"])  # TSCL fell behind by the time slept
         self.assertGreater(asleep[3]["cycles"], 0.95 * awake[1])
 
     def uart_dma_receive(self, cpu, base, half):

@@ -276,7 +276,10 @@ public:
         // RAM as the PRUs reach it over the system bus: no permissions beyond "mapped", and stores go through
         // the instruction-cache invalidation path like any other.
         board.bus_load = [this](uint32_t address, uint32_t size) { return uint32_t(load(address, size)); };
-        board.cache_written = [this](uint32_t off, uint32_t value) { if (data_cache.enabled) cache_written(off, value); };
+        board.cache_written = [this](uint32_t off, uint32_t value) {
+            if (off == 0 || off == 0x20 || off == 0x40) cache_size_changed();
+            if (data_cache.enabled) cache_written(off, value);
+        };
         board.bus_store = [this](uint32_t address, uint32_t value, uint32_t size) {
             uint8_t bytes[4];
             for (unsigned i = 0; i < size; i++) bytes[i] = uint8_t(value >> (i * 8));
@@ -378,9 +381,13 @@ public:
     // The time stamp counter does not count meanwhile (SPRUFE8B 2.9.14.3) and goes on from where it was.
     bool gated = false;
     uint64_t gate_start = 0, gated_cycles = 0, gated_sleeps = 0;
+    // Waking takes time: on a unit the tick's handler ran 43 counts of the 24 MHz timer later out of a sleep than
+    // out of a plain IDLE (Enaga's unit session 17: 61 to 63 counts against 18), about 1.8 us or 667 CPU cycles.
+    static constexpr uint64_t WAKE_CYCLES = 667;
+    uint64_t wake_at = 0;   // when the interrupt that ended the sleep can be taken; 0 while none has been seen
     void ungate() {
         if (!gated) return;
-        gated = false; gated_cycles += cycles - gate_start;
+        gated = false; wake_at = 0; gated_cycles += cycles - gate_start;
         if (tsc_running) tsc_start += cycles - gate_start; // the counter was started before the IDLE or not at all
     }
     uint64_t sat_due = 0;
@@ -461,8 +468,36 @@ public:
         if (!host) denied = address / PAGE;
         return host;
     }
+    // The megamodule's own memories, each at a local and a global address (SPRUH79C Table 2-1): L2 256 KiB, L1P and
+    // L1D 32 KiB. A cache takes its memory from the top down (SPRUFK5A 2.4, 3.3, 4.3), so with a cache of S bytes the
+    // top S bytes are no longer RAM. What an access there does on the chip is not documented; here a CPU load or
+    // store to it stops the run. Returns the memory's name, or null if the address is RAM (or not one of these).
+    const char *converted_to_cache(uint32_t address) const {
+        struct Memory { uint32_t local, global, size, config; const char *name; };
+        static constexpr Memory memories[] = {{0x00800000, 0x11800000, 0x40000, 0x00, "L2"}, {0x00e00000, 0x11e00000, 0x8000, 0x20, "L1P"},
+                                              {0x00f00000, 0x11f00000, 0x8000, 0x40, "L1D"}};
+        if (!board.enabled) return nullptr;
+        for (const auto &memory : memories) {
+            uint32_t offset = address - memory.local < memory.size ? address - memory.local : address - memory.global;
+            if (offset >= memory.size) continue;
+            uint32_t mode = board.cache_register(memory.config) & 7;
+            uint32_t cache = memory.config ? CacheModel::l1d_bytes(mode) : CacheModel::l2_bytes(mode); // L1P's sizes are L1D's
+            return offset >= memory.size - cache ? memory.name : nullptr;
+        }
+        return nullptr;
+    }
+    [[noreturn]] void converted_fault(const char *name, uint32_t address, bool store) const {
+        throw std::runtime_error(std::string(store ? "store to " : "load from ") + hex(address) + ": that part of " + name +
+                                 " memory is configured as cache (" + name + "CFG), not RAM; what the chip does with the access is not documented");
+    }
+    // A cache size changed: pages that were RAM may be cache now, or the other way round.
+    void cache_size_changed() {
+        direct_read.fill({}); direct_write.fill({}); indirect_read.fill(UINT32_MAX); indirect_write.fill(UINT32_MAX);
+        checked_region = {};
+    }
     Page *direct_page(uint32_t address, uint32_t flags) {
         uint64_t begin = address & ~(PAGE - 1), end = begin + PAGE;
+        if (converted_to_cache(uint32_t(begin))) return nullptr; // a whole number of pages: cache sizes are multiples of 4 KiB
         auto &device = device_pages[begin / PAGE];
         if (!device) device = board.device_page(uint32_t(begin)) ? 2 : 1;
         if (device == 2) return nullptr;
@@ -511,18 +546,22 @@ public:
         if (off >= 0x8000) { data_cache.cacheable[(off - 0x8000) / 4] = value & 1; return; }
         const uint64_t all = uint64_t(1) << 32;
         switch (off) {
-        case 0x5000: if (value & 1) data_cache.coherence(true, 0, all, true); return;        // L2WB
-        case 0x5004: case 0x5008: if (value & 1) data_cache.coherence(true, 0, all, false); return;   // L2WBINV, L2INV
-        case 0x5040: if (value & 1) data_cache.coherence(false, 0, all, true); return;       // L1DWB
-        case 0x5044: case 0x5048: if (value & 1) data_cache.coherence(false, 0, all, false); return;  // L1DWBINV, L1DINV
+        case 0x5000: if (value & 1) data_cache.coherence(true, 0, all, true, true); return;        // L2WB
+        case 0x5004: if (value & 1) data_cache.coherence(true, 0, all, false, true); return;       // L2WBINV
+        case 0x5008: if (value & 1) data_cache.coherence(true, 0, all, false, false); return;      // L2INV
+        case 0x5040: if (value & 1) data_cache.coherence(false, 0, all, true, true); return;       // L1DWB
+        case 0x5044: if (value & 1) data_cache.coherence(false, 0, all, false, true); return;      // L1DWBINV
+        case 0x5048: if (value & 1) data_cache.coherence(false, 0, all, false, false); return;     // L1DINV
         }
         uint32_t base = board.cache_register(off - 4); uint64_t end = uint64_t(base) + uint64_t(value & 0xffff) * 4;
         if (!(value & 0xffff)) return;
         switch (off) {
-        case 0x4004: data_cache.coherence(true, base, end, true); return;                    // L2WWC
-        case 0x4014: case 0x401c: data_cache.coherence(true, base, end, false); return;      // L2WIWC, L2IWC
-        case 0x4044: data_cache.coherence(false, base, end, true); return;                   // L1DWWC
-        case 0x4034: case 0x404c: data_cache.coherence(false, base, end, false); return;     // L1DWIWC, L1DIWC
+        case 0x4004: data_cache.coherence(true, base, end, true, true); return;              // L2WWC
+        case 0x4014: data_cache.coherence(true, base, end, false, true); return;             // L2WIWC
+        case 0x401c: data_cache.coherence(true, base, end, false, false); return;            // L2IWC
+        case 0x4044: data_cache.coherence(false, base, end, true, true); return;             // L1DWWC
+        case 0x4034: data_cache.coherence(false, base, end, false, true); return;            // L1DWIWC
+        case 0x404c: data_cache.coherence(false, base, end, false, false); return;           // L1DIWC
         }
     }
     bool held_read(uint32_t address) const { return board.reserved_low_reads && (address < Board::RESERVED_END || emifa(address)); }
@@ -538,6 +577,7 @@ public:
             return value;
         }
         if (data_cache.enabled) [[unlikely]] data_cache.access(fault_address, interrupt_context(), address, size, false);
+        if ((address >> 24) <= 0x11) [[unlikely]] if (const char *name = converted_to_cache(address)) converted_fault(name, address, false);
         uint64_t raw = load(address, size);
         c6b_hold(held[side_b], address, raw, size);
         return raw;
@@ -597,6 +637,8 @@ public:
     }
     void write(uint32_t address, const uint8_t *data, uint32_t size, bool guest, uint32_t writer_pc = UINT32_MAX) {
         if (writer_pc == UINT32_MAX) writer_pc = fault_address;
+        if (guest && writer_pc < 0xfffffff0 && (address >> 24) <= 0x11) [[unlikely]]
+            if (const char *name = converted_to_cache(address)) converted_fault(name, address, true);
         if (guest && writer_pc != 0xfffffff0 && emifa(address)) {
             recur.impure = true; emifa_stores++; emifa_address = address; emifa_pc = writer_pc; return;
         }
@@ -2683,6 +2725,10 @@ public:
         }
         if (exception_ready()) return enter_exception();
         if (!interruptible()) return false;
+        if (gated) [[unlikely]] {            // the megamodule is powered down: it takes WAKE_CYCLES to come back
+            if (!wake_at) wake_at = cycles + WAKE_CYCLES;
+            if (cycles < wake_at) return false;
+        }
         if (loop_active) {
             // The loop pipes down first: advance_loop drains it and then enters the interrupt.
             if (loop_interruptible()) { loop.interrupted = true; loop.term = int64_t(cycles - loop.start); }
@@ -2765,6 +2811,7 @@ public:
         if (!late.empty() || interrupt_due || board.pending_interrupts || exception_ready()) return false;
         uint64_t stop = std::min(cycles + std::min(uint64_t(idle), end - cycles), board.next_event());
         if (held_cycle) stop = std::min(stop, held_cycle);
+        if (wake_at) stop = std::min(stop, wake_at);
         if (pending_count) stop = std::min(stop, next_result());
         for (const auto &write : irq_writes) stop = std::min(stop, write.due);
         if (!branches.empty()) stop = std::min(stop, branches.front().due);
@@ -3554,6 +3601,20 @@ int c6_cache_model_stats(void *handle, uint32_t *pcs, uint32_t *interrupts, uint
                                         row.l2_store_misses, row.l2_writebacks, row.uncached};
             std::copy(values, values + 8, rows + size_t(index) * 8);
             index++;
+        }
+    });
+}
+int c6_cache_model_lines(void *handle, uint32_t kind, uint32_t begin, uint32_t end, uint32_t *lines, uint32_t capacity, uint64_t *fields) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] {
+        const auto &c = m->data_cache;
+        if (kind == 0) { // dropped by an invalidate
+            fields[0] = c.lost_lines; fields[1] = c.lost_bytes; fields[2] = c.lost.size();
+            for (uint32_t i = 0; i < c.lost.size() && i < capacity; i++) lines[i] = c.lost[i];
+        } else {         // still written and not in memory
+            auto found = c.dirty(begin, end ? uint64_t(end) : uint64_t(1) << 32);
+            fields[0] = fields[2] = found.size(); fields[1] = 0;
+            for (uint32_t i = 0; i < found.size() && i < capacity; i++) { lines[i] = found[i].first | (found[i].second - 1); fields[1] += found[i].second == 1 ? 64 : 128; }
         }
     });
 }
