@@ -22,12 +22,13 @@
   emulator: `python3 -B emulator/tests/stock_cydrums_wavetables.py --stock`, then without `--stock`.
 - Liven palette-swap Phase 0 tools (2026-12-07; plan in `~/smpltrek-debug/liven-palette-swap-plan.md`, not in the
   repository). All offline; nothing here sends MIDI.
-  - `palette_swap.py --to liven8bit|livenxfm|livenlofi12|livenbnb|livenmega|livenambient`: takes an official Liven
-    `.syx`, writes a `.syx` with the family word, both CRCs and the device byte of every message changed, and checks
-    message by message that nothing else differs. Refuses crossings between Liven and the SmplTrek family, and
-    content-bundled files (8bit 3.0.76, Ambient). Bass&Beats, Mega and Ambient seeds are single-release fits: as
-    source or target they need `--provisional`. The Liven devices are kept out of `DEVICES`, so the web version is
-    unchanged.
+  - `palette_swap.py`'s **command line converts no Liven file** (walled off 2026-12-07: no converted Liven file
+    has been run on a unit). It refuses any `.syx`, any Liven container and offers no Liven target. The Liven
+    conversion stays as library code for `liven_probes.py`: `convert_syx()` writes a `.syx` with the family word,
+    both CRCs and the device byte of every message changed, and checks message by message that nothing else
+    differs; `identify(..., provisional=True)` is needed for the single-release seeds (Bass&Beats, Mega,
+    Ambient). The Liven devices are kept out of `DEVICES`, so the web version is unchanged. The removed
+    command-line path is in commit `b6233e9`.
   - `liven_probes.py build all OUTDIR`: the Bass&Beats probe files P1-P6 and the hang image H1, each with a recipe
     JSON (source hash, every changed container offset, device byte, output hash); `check RECIPE` replays it. P5 is
     named `..._DO_NOT_EXECUTE`. Tests: `test_liven_probes.py`.

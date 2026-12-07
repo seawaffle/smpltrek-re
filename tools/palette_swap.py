@@ -105,9 +105,9 @@ PAYLOAD_NAMES = {"lofi12": b"Lofi-12", "cydrums": b"CyDrums"}
 # message (INT-13). "marker" is an RTTI class name found in that product's
 # image and in no other Liven image (all ten official files, 2026-12-07);
 # like PAYLOAD_NAMES it only detects already-converted files. "provisional"
-# seeds are single-release fits: usable only with --provisional, and refused
-# as a target until a unit has accepted a file sealed with them (Liven plan,
-# Phase 2 P4 and Phase 3 W1).
+# seeds are single-release fits: library callers must pass provisional=True
+# (Liven plan, Phase 2 P4 and Phase 3 W1). The command line converts no Liven
+# file at all (LIVEN_WALL below).
 # --------------------------------------------------------------------------
 
 LIVEN = {
@@ -127,6 +127,13 @@ for _key, _device in LIVEN.items():
                         "seeds validated across several official releases; no Liven unit "
                         "has received a converted file.")
 ALL = {**DEVICES, **LIVEN}
+
+# The command line does not convert Liven files (2026-12-07): nothing it would
+# produce has been run on any Liven unit. LIVEN, identify(), read_firmware()'s
+# .syx support and convert_syx() stay as library code for liven_probes.py (the
+# test plan's probe files). The removed command-line path is in commit b6233e9.
+LIVEN_WALL = ("Liven products are not supported by this script. No converted Liven\n"
+              "  file has ever been run on a unit, so none is produced here.")
 
 
 def board(key):
@@ -373,31 +380,6 @@ def ask_device(prompt):
         print("  not recognised; try one of:", ", ".join(DEVICES))
 
 
-def show_warning_liven(source_key, target_key):
-    source, target = ALL[source_key], ALL[target_key]
-    print()
-    print("=" * 74)
-    print("WARNING -- READ THIS BEFORE CONTINUING")
-    print("=" * 74)
-    print(f"This will produce a {source['label']} firmware prepared for a")
-    print(f"{target['label']}. Only the container header, its two checksums and")
-    print("the SysEx device byte of every message are rewritten; the code is not")
-    print("adapted to the target in any way.")
-    print()
-    print("* The Liven bootloader ships in no file; what it checks has not been")
-    print("  tested on any unit. The safety of your device is NOT guaranteed.")
-    print("* Neither the author of this tool nor Sonicware Inc. is responsible")
-    print("  for anything that happens to your device. At your own risk.")
-    print(f"* Target {target['label']}: {target['proof']}")
-    print(f"* Source {source['label']}: {source['proof']}")
-    print("* The foreign app writes flash regions the target uses differently,")
-    print("  including some no backup or official file restores. Run it")
-    print("  sterilised (see the Liven palette-swap test plan) unless you have")
-    print("  shown its regions are safe.")
-    print("* Export a backup (EXPT) before flashing, and keep the official .syx.")
-    print("=" * 74)
-
-
 def show_warning(source_key, target_key):
     source, target = DEVICES[source_key], DEVICES[target_key]
     print()
@@ -442,11 +424,8 @@ def main(argv=None):
         epilog="Run with no arguments for fully interactive use.")
     parser.add_argument("firmware", nargs="?", help="official update .bin or .zip "
                         "(omitted = will be asked)")
-    parser.add_argument("--to", dest="target", choices=sorted(ALL),
+    parser.add_argument("--to", dest="target", choices=sorted(DEVICES),
                         help="device the firmware will be flashed to (omitted = asked)")
-    parser.add_argument("--provisional", action="store_true",
-                        help="allow Liven products whose seeds are single-release fits "
-                             "(livenbnb, livenmega, livenambient), as source or target")
     parser.add_argument("-o", "--output", type=Path,
                         help="output file (default: the target device's SD-card "
                              "update name in the current directory)")
@@ -468,11 +447,14 @@ def main(argv=None):
         return 1
 
     try:
-        original = Path(args.firmware).read_bytes()
+        if Path(args.firmware).suffix.lower() == ".syx":
+            raise Refused(LIVEN_WALL)
         data = read_firmware(args.firmware)
         info = parse_system_update(data)
-        source_key = identify(data, info, args.provisional)
-        source = ALL[source_key]
+        source_key = identify(data, info, provisional=True)
+        if board(source_key) == "liven":
+            raise Refused(LIVEN_WALL)
+        source = DEVICES[source_key]
         version = ".".join(map(str, info["version"]))
         print(f"\nSource firmware : {source['label']}, system version {version}")
         print(f"                 {info['sections']} sections, entry point "
@@ -480,11 +462,11 @@ def main(argv=None):
         print(f"Sealed for      : {source['label']} (family word {source['family']}, "
               f"CRCs verified with its seeds)")
 
-        payload = sniff_payload(data, info, board(source_key) == "liven")
+        payload = sniff_payload(data, info)
         if payload is not None and payload != source_key:
             raise Refused(
                 f"this file is sealed as {source['label']} but the app inside it\n"
-                f"is the {ALL[payload]['label']}'s.\n"
+                f"is the {DEVICES[payload]['label']}'s.\n"
                 "  It is probably ALREADY a converted file. Start from a fresh\n"
                 "  official firmware instead of converting twice.")
 
@@ -493,19 +475,7 @@ def main(argv=None):
                   f"{source['label']}.")
             return 1
 
-        if board(source_key) != board(args.target):
-            raise Refused(
-                f"{source['label']} and {ALL[args.target]['label']} are different boards\n"
-                "  (Liven vs SmplTrek family). Crossing them is never supported.")
-        if ALL[args.target].get("provisional") and not args.provisional:
-            raise Refused(
-                f"the {ALL[args.target]['label']}'s seeds are a single-release fit.\n"
-                "  Pass --provisional to build a file sealed with them (for the\n"
-                "  Liven test plan's probes; not for general use).")
-        liven = board(args.target) == "liven"
-        if liven and not Path(args.firmware).suffix.lower() == ".syx":
-            raise Refused("Liven conversions take the official .syx file as input")
-        (show_warning_liven if liven else show_warning)(source_key, args.target)
+        show_warning(source_key, args.target)
         if not args.yes:
             try:
                 if input("\nType YES to continue (anything else cancels): ").strip() != "YES":
@@ -515,14 +485,10 @@ def main(argv=None):
                 print("\nCancelled; nothing was written.")
                 return 1
 
-        target = ALL[args.target]
-        if liven:
-            out_bytes, new, changed = convert_syx(original, data, info, args.target)
-            output = args.output or Path(f"{args.target.upper()}_from_{source_key}_{version}.syx")
-        else:
-            new, changed = convert(data, info, args.target)
-            out_bytes = new
-            output = args.output or Path(target["sd_name"])
+        target = DEVICES[args.target]
+        new, changed = convert(data, info, args.target)
+        out_bytes = new
+        output = args.output or Path(target["sd_name"])
         if output.exists():
             raise Refused(f"output file {output} already exists; move it away or "
                           "pass -o with a new name (nothing was overwritten)")
@@ -538,16 +504,6 @@ def main(argv=None):
               f"0x{word(new, info['mmtd_offset'] + 8):08X}")
         print("Every other byte, including all code and data sections, is")
         print("identical to the file you supplied.")
-        if liven:
-            print(f"SysEx device byte {source['family']} -> {target['family']} in all "
-                  f"{out_bytes.count(b'\xf7')} messages.")
-            if target.get("provisional") or source.get("provisional"):
-                print("PROVISIONAL: sealed or identified with single-release fitted seeds.")
-            print("\nTo flash: follow the official Liven update guide (enter update mode,")
-            print("send the .syx with the guide's interval settings), read the LEDs at the")
-            print("end of RCV, and cancel unless you accept the risks above.")
-            print(f"Recovery: re-send the official {target['label']} .syx in update mode.")
-            return 0
         print(f"\nTo flash: copy {output} alone to the root of a FAT32 SD card,")
         print("put the card in the target device, hold HOME while powering on,")
         print("choose SYSTEM UPDATE, read the version lines carefully, and")
