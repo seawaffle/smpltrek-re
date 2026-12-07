@@ -1873,6 +1873,97 @@ session 17, 2026-12-05); the measurements are marked.
   share of time a firmware would have the megamodule off.
 
 
+## Timing guest functions; stock's audio render under load (2026-12-07)
+
+**`call_timer.CallTimer`** times guest functions by their calls: a breakpoint at each entry opens a frame (B3 is the
+return address, B15 the stack pointer) and one at the return address closes it when the stack pointer matches.
+Inclusive cycles leave out the cycles spent at a deeper interrupt nesting than the entry's, so a hardware
+interrupt taken in the middle is not charged; self cycles leave out the timed functions called inside. Frames are
+grouped by call of a root function (one audio block for `audio_render_main`), and `split=` gives a function one row
+per argument (a track, an object). Run it on the interpreter.
+
+```python
+timer = CallTimer(cpu, {0xc159ac24: "audio_render_main", 0xc15a9e6c: "audio_track_render"}, root=0xc159ac24,
+                  split={0xc15a9e6c: lambda registers: f"track {registers['a4'] + 1}"})
+timer.run(blocks=200, budget=2_000_000_000)
+print(timer.text(cycle_budget=992_000))     # calls, inclusive min / mean / max and self cycles, per block
+```
+
+- `cpu.interrupt_depth()` is what it uses: the CPU interrupts under way now and the cycles spent at each depth
+  since reset (taken, not yet left by `B IRP`; the same bookkeeping as the cache model's `interrupt`).
+- An address that is entered again with the same B3 and stack pointer before its frame closes is a label inside a
+  function (a loop head), not an entry; `text()` lists such addresses, and their cycles run to the enclosing
+  function's return.
+- The figures are the emulator's own cycles: issue, pipeline and branch delays, multicycle NOPs, SPLOOP. No cache
+  miss or bus wait is charged; `cache_report.estimate` gives what misses would add.
+- `tests/test_board.py`'s `test_call_timer_times_a_function_without_the_interrupts_taken_inside_it` checks that a
+  timer interrupt in the middle of a call leaves its count unchanged.
+
+**SmplTrek 3.2.174 under load** (simulated; Enaga's benchmark B7). `stock_capacity.py build` has the firmware build a
+ten-track project through its own panel: DRUM x 4 (kits and patterns), INST x 3 (A.Guitar), LOOP x 2 (30 s and 20 s
+WAVs, no time stretch), SHOT (a 20 s WAV). `stock_capacity.py heavy` reloads it and turns everything on through MIDI
+IN (INSERT FX MetalAmp on track 1, SEND FX Hall, MASTER FX CassetteTape, a non-flat EQ and a send on every track),
+sets METRONOME by a store to `g_settings+0x58` (no CC), presses PLAY and sends six note-ons on each voice track's
+channel every 100 ms. Over 400 blocks, with no underrun:
+
+| | min | mean | max |
+|---|---|---|---|
+| `audio_render_main`, cycles a block | 604,073 | **626,857** | **764,431** |
+| of the 992,000-cycle block (2.67 ms at 372 MHz) | 60.9% | 63.2% | 77.1% |
+| interrupts taken inside a call, left out | 708 | 3,540 | 14,208 |
+
+- The render runs once a block, in one go, in the audio Swi (inside CPU interrupt 5's context); no idle cycles and
+  no waits were seen inside it.
+- Its parts, a block on average: three INST tracks with six voices each, 61,000 each; the four DRUM tracks
+  40,000 together (their patterns and notes); SHOT 4,500; each LOOP track 9,800 (its stream read included); EQ and
+  the per-track glue 4,100 a voice or SHOT track, 7,600 a LOOP track, 3,500 a GLOBAL track; summing the tracks
+  (`audio_mix_tracks`'s own) 33,400; USB AUDIO and EXT SRC mixers 5,700 and 10,900; MetalAmp 110,800 on track 1's
+  signal (93,000 to 150,000); Hall 50,800; CassetteTape 82,100; meters 2,300; the metronome 326 (3,783 in a block
+  with a click); the USB send 23 (no host attached); `audio_render_main`'s own code 17,800.
+- A preview from SAMPLE POOL (the file player through the resampler) costs 13,600 a block, 6,900 of it the
+  resampler (a 48 kHz file). It was timed with the sequencer stopped: the pool page's preview stopped playback here.
+- `stock_capacity.py heavy --cache` runs the data cache model too: at the unit's costs the misses in interrupt 5
+  would add about 57,400 cycles a block (5.8 points), so about 684,000 (69%) on average. 5,590 stores a block miss
+  L1D and hit L2, which is charged nothing because it is not measured.
+- `stock_capacity.py effects` selects each of the 36 rack effects alone on the FUNK drum project (60 blocks each).
+  The cost of `process`, cycles a block (min / mean / max):
+
+| Insert | | Send | | Master | |
+|---|---|---|---|---|---|
+| Chorus | 44,915 | StereoDigitalDelay | 9,798 | AnalogRecord | 50,045 |
+| Flanger | 20,940 | PingPongDelay | 23,219 | CassetteTape | 82,152 (81,987 / 82,348) |
+| Phaser | 49,941 | ReverseDelay | 24,604 | MultiBandCompressor | 58,230 |
+| InsertDelay | 12,471 | TapeEcho | 31,928 | EQandLimiter | 46,276 |
+| AnalogDelay | 58,078 | Room | 50,776 | Maximizer | 62,241 |
+| Vibrate | 23,384 | Plate | 49,112 | | |
+| AutoWah | 44,180 | Hall | 50,776 | | |
+| Tremolo | 14,177 | Arena | 50,776 | | |
+| RingModulator | 23,147 | Tunnel | 49,112 | | |
+| SamplerateCrusher | 15,058 | Infinity | 49,112 | | |
+| AutoPan | 23,241 | SideChainCompressor | 13,848 | | |
+| Isolator | 14,277 | | | | |
+| TiltFilter | 15,891 | | | | |
+| Compressor | 28,678 | | | | |
+| RackComp | 7,935 | | | | |
+| CleanAmp | 144,905 | | | | |
+| CrunchAmp | 146,621 | | | | |
+| RockAmp | 147,650 (145,513 / 148,374) | | | | |
+| MetalAmp | 159,216 (146,743 / 162,491) | | | | |
+| BassAmp | 146,877 (146,342 / 150,062) | | | | |
+
+  Only the amps and CassetteTape vary by more than 0.2% from block to block; they depend on the signal (MetalAmp
+  took 93,000 to 150,000 on the heavy project's track 1). Room, Hall and Arena share one `process`, as do Plate,
+  Tunnel and Infinity, CleanAmp and RockAmp, and CrunchAmp and BassAmp.
+
+**Limits seen while loading it** (simulated): an INST track plays at most 8 voices (a ninth note adds no work); an
+INST voice costs about 9,900 cycles a block (all voice tracks' renders with notes on one INST track only: 46,700 for one note a burst, 116,000 for 8 or more);
+a SHOT track's cost does not change from 1 to 16 notes (one voice). A DRUM track's cost follows its hits, which
+are short, so no per-voice figure or limit was settled for it. The word at B14+1172, which the voice allocator `0xC164F040`
+compares the tracks' summed voice counts with, is 30 at start-up and 28 from about 2 s on. Past that total, here,
+the run goes wrong: 8 note-ons a burst on eight channels stopped with a load from `0xBF4AF018` at `0xC168D36C`, and
+24 INST voices with the patterns' drums made three tracks stop rendering. Not traced; it may be the firmware's or
+the emulator's.
+
 ## Backlog
 
 - **Panel MCU stream cost and detail.** The stream above costs about 40% of speed. What is left

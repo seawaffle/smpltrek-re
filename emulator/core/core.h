@@ -221,6 +221,10 @@ int c6_gpio_input(void *machine, uint32_t bank, uint32_t pin, uint32_t high);
 /* External ideal key switches, row/column wiring from the board profile; key 4 is GP5[10]. */
 int c6_key_input(void *machine, uint32_t key, uint32_t down);
 uint64_t c6_interrupt_count(void *machine);
+/* fields[9]: the depth of CPU interrupts under way now (taken and not yet left by B IRP), then the cycles spent at
+   depth 0 to 7 since reset (7 counts 7 or more). A handler that leaves another way stays counted, as for the cache
+   model's `interrupt`. */
+int c6_interrupt_depth(void *machine, uint64_t *fields);
 /* The megamodule's power-down by IDLE with PDCCMD's MEGPD set. fields[3]: powered down now, the number of such
    sleeps, and the cycles spent in them (TSCL did not count those). */
 int c6_megamodule_sleep(void *machine, uint64_t *fields);

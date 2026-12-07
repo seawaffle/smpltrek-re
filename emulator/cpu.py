@@ -98,6 +98,7 @@ class CPU:
             "megamodule_sleep": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "exception_count": (C.c_uint64, [C.c_void_p, C.c_uint32]),
             "loop_interrupt_count": (C.c_uint64, [C.c_void_p]),
+            "interrupt_depth": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "fast_forward": (C.c_int, [C.c_void_p, C.c_uint32]),
             "fast_forward_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "guest_profile": (C.c_int, [C.c_void_p, C.c_uint32]),
@@ -465,6 +466,15 @@ class CPU:
         fields = (C.c_uint64 * 3)()
         self.checked(self.lib.c6_megamodule_sleep(self.handle, fields))
         return dict(asleep=bool(fields[0]), sleeps=fields[1], cycles=fields[2])
+
+    def interrupt_depth(self):
+        """CPU interrupts under way now (`depth`: taken, not yet left by B IRP) and the `cycles` spent at each depth
+        0 to 7 since reset, the last counting 7 or more. The cycles at depths above a function's own, between its
+        entry and its return, are what interrupts took from it."""
+        self.ensure_open()
+        fields = (C.c_uint64 * 9)()
+        self.checked(self.lib.c6_interrupt_depth(self.handle, fields))
+        return dict(depth=fields[0], cycles=list(fields[1:]))
 
     CACHE_COUNTS = ("loads", "stores", "l1d_load_misses", "l1d_store_misses", "l2_load_misses", "l2_store_misses",
                     "l2_writebacks", "uncached")

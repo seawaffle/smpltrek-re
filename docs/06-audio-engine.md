@@ -178,6 +178,36 @@ comes from `0xC1572AEC` (mode 1 as the accent is inference).
 - `0xC159A44C`'s return value (said to be 1 with PAD on, 3 off) is a leftover register nobody reads (simulated:
   overwriting it changes nothing).
 
+## Limits, streams and cost (2026-12-07)
+
+*Read* is from the disassembly, not run; *simulated* is from runs of the emulator's `stock_capacity.py`
+(`emulator/README.md`, "Timing guest functions; stock's audio render under load", has the figures).
+
+- **Ten project tracks** (read, and simulated): `tracks_construct` (`0xC16753C0`) builds ten VoiceTracks of 64 bytes
+  from `g_voice_tracks`; `g_track_table` entries 0-9 are the project tracks, filled at run time with a VoiceTrack
+  (types 2 SHOT, 3 INST, 4 DRUM; class id 4 at +4) or a LoopTrack (type 1; class id 1). There are twenty LoopTracks
+  of 72 bytes in two banks of ten at `g_loop_tracks`. Simulated: a project with ten tracks has `g_track_types`
+  [4, 4, 4, 4, 3, 3, 3, 1, 1, 2] for DRUM x 4, INST x 3, LOOP x 2, SHOT; the type dialog lists LOOP, SHOT, INST,
+  DRUM, MIDI.
+- **Voices** (simulated): an INST track plays at most 8 at once. The voice allocator `0xC164F040` (read) sums ten
+  per-track counts and compares the sum with the word at B14+1172, which reads 30 at start-up and 28 from about two
+  seconds on (simulated). So the limit looks shared across tracks, 28 in all, with 8 a track for INST. What writes 28
+  was not found (the one store, in `0xC164F2E4`, has no caller found). Going past it in the emulator ended in a
+  fault or in tracks that stopped rendering (README); not traced.
+- **LOOP and SHOT stream from the card** (read): LoopTrack and the SHOT sound generator are
+  `AudioEngine::AudioFileStreamDelegate`s and take streams from a pool (`0xC1678BD8`, 104 slots of 112 bytes at
+  `0xC14D5F80`, a 13-byte bitmap at `0xC16F4430`); a stream's buffer is (n << 16) + 2048 bytes, n = 4 for these, so a
+  256 KiB ring and 2 KiB (`0xC15B0D64`). Refills are posted to AudioFileControlTask (`post_read`), which does every
+  file read through `file_read` (`0xC1602B80`) in its own context. Simulated: while the ten-track project plays,
+  each LOOP track's render calls `0xC15AFDB4` about 5.6 times a block and the card is read throughout.
+- **Streams at once** (read): no fixed count was found. Besides the pooled streams there are the file player's
+  (`0xC1500E48`), one at `0xC1500DDC` whose owner is not known, one optional stream in each VoiceTrack (+48), and the
+  two write streams of a global-track recording. The file player and the recorder are one state machine (above), so
+  they never run together. In practice the ceiling is the task and the heap.
+- **The card** (`docs/stock-register-writes/`): 4-bit bus (ACMD6 2, MMCCTL 0x4); CMD6 0x80FFFFF1 (the high-speed
+  switch) is sent; data runs at MMCCLK 0x103, CLKRT 3, 186 / 8 = 23.25 MHz, with the emulated SD 2.0 card. Reads of
+  more than one block use CMD18 and CMD12; data moves by EDMA (PaRAM 16 for reads, 64 bytes an MMC event).
+
 ## Open
 
 The per-class track renders (VoiceTrack, LoopTrack, GlobalTrack) and how they use level and pan; GlobalTrack +948;
