@@ -1711,6 +1711,44 @@ class Board(unittest.TestCase):
             self.assertEqual(cpu.read(0x5000, 16), struct.pack("<4I", 10, 20, 30, 40))
             self.assertEqual(cpu.run_until(50, edma=2)["status"], "budget")
 
+    def test_cache_model_write_buffer_waits_when_its_entries_are_taken(self):
+        # With L1D off every store misses it; the line is in L2 after one load. A store a cycle fills the buffer's
+        # 7 entries, which drain one every 6 cycles; the waits follow from that alone.
+        BASE = 0xc0000000
+        program = ["ldw .D2T1 *+b14(0),a5", "nop 4"] + [f"stw .D2T1 a5,*+b14({4 * i})" for i in range(20)]
+        with self.machine(program) as cpu:
+            cpu.map(BASE, 1 << 16, 3)
+            self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840040, 0); self.put(cpu, 0x01848300, 1)
+            cpu.set_register("b14", BASE)
+            cpu.cache_model()
+            cpu.run(10000)
+            total = cpu.cache_model_stats()["total"]
+        self.assertEqual((total["stores"], total["l1d_store_misses"], total["l2_store_misses"]), (20, 20, 0))
+        t, waited, drained = 0, 0, []
+        for _ in range(20):
+            drained = [d for d in drained if d > t]
+            if len(drained) == 7:
+                waited += drained[0] - t; t = drained.pop(0)
+            drained.append(max([t] + drained[-1:]) + 6); t += 1
+        self.assertEqual(total["write_buffer_stalls"], waited)
+        self.assertGreater(waited, 0)
+
+    def test_cache_model_write_buffer_can_make_a_load_miss_wait_for_it(self):
+        BASE = 0xc0000000
+        program = ["ldw .D2T1 *+b14(0),a5", "nop 4"] + [f"stw .D2T1 a5,*+b14({4 * i})" for i in range(3)] + \
+                  ["ldw .D2T1 *+b14(4),a6", "nop 4"]
+        def stalls(read_waits):
+            with self.machine(program) as cpu:
+                cpu.map(BASE, 1 << 16, 3)
+                self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840040, 0); self.put(cpu, 0x01848300, 1)
+                cpu.set_register("b14", BASE)
+                cpu.cache_write_buffer(read_waits=read_waits)
+                cpu.cache_model()
+                cpu.run(10000)
+                return cpu.cache_model_stats()["total"]["write_buffer_stalls"]
+        self.assertEqual(stalls(False), 0)          # three stores: the buffer never fills
+        self.assertGreater(stalls(True), 0)         # the second load misses L1D while three entries drain
+
     def test_cache_model_counts_l1d_and_l2_misses_and_changes_nothing(self):
         # SPRUFK5A: L1D two ways of 64-byte lines, read-allocate only; L2 four ways of 128-byte lines, allocating on
         # loads and stores; least recently used replaced. 32 KiB of L1D: lines 16 KiB apart share a set.

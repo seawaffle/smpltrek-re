@@ -58,6 +58,9 @@ def totals(rows, interrupt=None):
 # 2026-12-07; session 17's `readings cache`, then tests/apps/memcost; TSCL, the least of several runs). Each cost is
 # the unit's figure less the same loop's cycles in this emulator, which charges no miss: memcost run here reads
 # 5.0 a dependent load, 1.4 an independent one, 1.0 a word store, 1.2 a store a line.
+# Session 22 repeated the DDR figures (147.0, 151.7, 159.1; a writeback 66.7) and the dependent L1D miss (13.0,
+# in a layout three lines a set) and timed stores a line to lines L2 holds, in bursts: 2.2 more a store over 16,
+# 4.5 over 256, 4.6 over 1,024, against 0.2 for stores that hit L1D.
 #   a load that misses L1D, served by L2 (dependent)     18.0 (s17, s21)           -> 13 more
 #     the same, eight in flight                           8.1 (s21)                -> 6.7 more: L2 hits overlap
 #   a load that misses L2, served by DDR (dependent)    143.1, 152.5, 151.5       -> 147 more (s20, s21)
@@ -77,18 +80,25 @@ ASSUMED_COSTS = UNIT_COSTS   # the name before the costs were measured
 # the loads, the stores and the core's cycles alike, so where it comes from isn't known (the program cache isn't
 # modelled, for one). The per-store term is one way to carry it; with it every size is within 1.1% of the unit.
 FITTED_COSTS = dict(UNIT_COSTS, store=0.5)
+# The write buffer the cache model simulates (core/cache.h: 7 entries, one drained every 6 cycles, fitted to the
+# session 22 bursts) charged instead of the flat L1D store miss. Not the default: on CAPACITY it comes out 7.7 to
+# 12.9% below the unit (the flat cost: 5.2 to 6.5%), because stores scattered among other work, which never fill
+# the buffer, still cost the unit about as much as a burst. It does better on the rings app's scattered layout.
+BUFFER_COSTS = dict(UNIT_COSTS, l1d_store_miss=0, write_buffer_stall=1)
 
 
 def estimate(counts, costs=UNIT_COSTS):
     """Cycles the misses in `counts` (a row, a function's counts or totals()) would add on the chip, at `costs` a
     miss. The emulator charges none of it: add this to a load it reports to estimate the unit's. An L2 miss is
     also an L1D miss in the counts, and is charged only as the L2 miss. An optional `store` cost is charged for
-    every store (FITTED_COSTS has one)."""
+    every store (FITTED_COSTS has one), and `write_buffer_stall` for each cycle of `write_buffer_stalls`
+    (BUFFER_COSTS)."""
     l2_loads, l2_stores = counts["l2_load_misses"], counts["l2_store_misses"]
     return ((counts["l1d_load_misses"] - l2_loads) * costs["l1d_load_miss"] +
             (counts["l1d_store_misses"] - l2_stores) * costs["l1d_store_miss"] +
             l2_loads * costs["l2_load_miss"] + l2_stores * costs["l2_store_miss"] + counts["l2_writebacks"] * costs["l2_writeback"] +
-            counts["stores"] * costs.get("store", 0))
+            counts["stores"] * costs.get("store", 0) +
+            counts.get("write_buffer_stalls", 0) * costs.get("write_buffer_stall", 0))
 
 
 def text(stats, table, per=1.0, unit="", top=25, interrupt=None, costs=None):

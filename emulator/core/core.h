@@ -112,12 +112,15 @@ int c6_stop_at(void *machine, uint32_t kind, uint32_t number, uint64_t count);
    stores by the address of the instruction's fetch packet, charges no cycle and changes nothing the guest sees.
    Turning it on empties the model's caches and its counts and takes the sizes and cacheable regions from the guest's
    registers; compiled blocks and the recurrence fast-forward are off while it is on, and the run is otherwise the
-   same. c6_cache_model_stats: fields[4] = on, L1D bytes, L2 bytes, rows; each row is 8 counts: loads, stores,
-   L1D load misses, L1D store misses, L2 load misses, L2 store misses, L2 writebacks of a replaced line, and
-   accesses to memory that is not cached. A row is for one fetch packet address in one context: `interrupts` gives
+   same. c6_cache_model_stats: fields[4] = on, L1D bytes, L2 bytes, rows; each row is 9 counts: loads, stores,
+   L1D load misses, L1D store misses, L2 load misses, L2 store misses, L2 writebacks of a replaced line,
+   accesses to memory that is not cached, and cycles the stores would have waited for the write buffer (cache.h). A row is for one fetch packet address in one context: `interrupts` gives
    the CPU interrupt the accesses ran in (the outermost if they nest), 0 for none. Call it with capacity 0 for the
    row count. */
 int c6_cache_model(void *machine, uint32_t enabled);
+/* The cache model's write buffer (cache.h): `depth` entries (1 to 32), one drained every `drain` cycles, and with
+   `read_waits` a load that misses L1D waits until it is empty. The default is 7, 6 and no. */
+int c6_cache_write_buffer(void *machine, uint32_t depth, uint32_t drain, uint32_t read_waits);
 /* Where the model's caches and memory differ. kind 0: written lines dropped by an invalidate with no writeback since
    the model was turned on (their data is gone on the chip); fields[3] = lines, bytes, addresses returned (the first
    256). kind 1: lines in [begin, end) (end 0: to the top) still holding written data that has not reached memory;

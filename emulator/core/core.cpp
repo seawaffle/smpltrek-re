@@ -581,7 +581,7 @@ public:
             if (board.reserved_reads.size() < 4096) board.reserved_reads.push_back({cycles, value, fault_address, address, size});
             return value;
         }
-        if (data_cache.enabled) [[unlikely]] data_cache.access(fault_address, interrupt_context(), address, size, false);
+        if (data_cache.enabled) [[unlikely]] data_cache.access(fault_address, interrupt_context(), address, size, false, cycles);
         if ((address >> 24) <= 0x11) [[unlikely]] if (const char *name = converted_to_cache(address)) converted_fault(name, address, false);
         uint64_t raw = load(address, size);
         c6b_hold(held[side_b], address, raw, size);
@@ -1818,7 +1818,7 @@ public:
         if (extra > 9) throw std::runtime_error("unsupported NOP count");
         for (unsigned i = 0; i < stored; i++) {
             const auto &store = stores[i];
-            if (data_cache.enabled) [[unlikely]] data_cache.access(store.pc, interrupt_context(), store.address, store.size, true);
+            if (data_cache.enabled) [[unlikely]] data_cache.access(store.pc, interrupt_context(), store.address, store.size, true, cycles);
             if (store_direct(store.address, store.value, store.size)) continue;
             uint8_t data[8];
             for (uint32_t byte = 0; byte < store.size; byte++) data[byte] = uint8_t(store.value >> (byte * 8));
@@ -2516,7 +2516,7 @@ public:
         if (issued_branches.size() > 1) throw std::runtime_error("multiple branches in one packet are not supported");
         if (extra > 9) throw std::runtime_error("unsupported NOP count");
         for (const auto &store : stores) {
-            if (data_cache.enabled) [[unlikely]] data_cache.access(store.pc, interrupt_context(), store.address, store.size, true);
+            if (data_cache.enabled) [[unlikely]] data_cache.access(store.pc, interrupt_context(), store.address, store.size, true, cycles);
             if (store_direct(store.address, store.value, store.size)) continue;
             uint8_t data[8];
             for (uint32_t i = 0; i < store.size; i++) data[i] = uint8_t(store.value >> (i * 8));
@@ -3596,6 +3596,13 @@ int c6_cache_model(void *handle, uint32_t enabled) {
         m->data_cache.enabled = enabled != 0;
     });
 }
+int c6_cache_write_buffer(void *handle, uint32_t depth, uint32_t drain, uint32_t read_waits) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] {
+        if (depth < 1 || depth > 32) throw std::runtime_error("write buffer depth must be 1 to 32");
+        m->data_cache.buffer_depth = depth; m->data_cache.buffer_drain = drain; m->data_cache.buffer_read_waits = read_waits != 0;
+    });
+}
 int c6_cache_model_stats(void *handle, uint32_t *pcs, uint32_t *interrupts, uint64_t *rows, uint32_t capacity, uint64_t *fields) {
     auto m = static_cast<Machine *>(handle);
     return guarded(m, [&] {
@@ -3605,9 +3612,9 @@ int c6_cache_model_stats(void *handle, uint32_t *pcs, uint32_t *interrupts, uint
         for (const auto &[key, row] : result) {
             if (index == capacity) break;
             pcs[index] = uint32_t(key); interrupts[index] = uint32_t(key >> 32);
-            const uint64_t values[8] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
-                                        row.l2_store_misses, row.l2_writebacks, row.uncached};
-            std::copy(values, values + 8, rows + size_t(index) * 8);
+            const uint64_t values[9] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
+                                        row.l2_store_misses, row.l2_writebacks, row.uncached, row.write_buffer_stalls};
+            std::copy(values, values + 9, rows + size_t(index) * 9);
             index++;
         }
     });

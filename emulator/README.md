@@ -1833,6 +1833,20 @@ session 17's costs). The rings app comes to 36.8% (unit 36.2%) and 3.9% (unit 2.
 frame cost less than the measured burst of word stores, which session 22's bursts of 16, 256 and 1,024 lines should
 explain.
 
+**Unit session 22 (2026-12-07): the store cost depends on the burst.** Stores a line to lines L2 holds and L1D
+doesn't cost 2.2 cycles more than here over a burst of 16, 4.5 over 256 and 4.6 over 1,024 (stores that hit L1D: 0.2
+more). The DDR figures repeated (an L2 load miss 147.0, a writeback 66.7 this time). The cache model now simulates
+a write buffer as an estimate: stores that miss L1D and hit L2 take an entry, an entry drains every 6 cycles, and a
+store finding all 7 taken waits (`write_buffer_stalls` in each row; `cpu.cache_write_buffer(depth, drain,
+read_waits)` changes it). Depth 7 and 6 cycles fit the three bursts, and give 5.0 a word store in a long run against
+session 21's 5.3, which the fit didn't use. **But it doesn't fit real code:** charged instead of the flat 5.3
+(`cache_report.BUFFER_COSTS`), CAPACITY comes out 7.7 to 12.9% below the unit, against 5.2 to 6.5% with the flat
+cost. The buffered stores there wait 2.2 to 2.8 cycles each, and the biquads' 589 stores a block, spread among
+their arithmetic, wait none, while the unit's figures say they cost about as much as a burst. Making a load that
+misses L1D wait for the buffer to empty (`read_waits`) changes the result by less than 0.4 points. Only the rings
+app's scattered layout comes out better with the buffer (3.3% against the unit's 2.8%; 3.9% with the flat cost).
+`UNIT_COSTS` keeps the flat 5.3.
+
 `cpu.cache_model()` called while the model is already on now empties the caches and counts as documented; before, it
 kept them, so a second measurement in one emulation summed with the first.
 

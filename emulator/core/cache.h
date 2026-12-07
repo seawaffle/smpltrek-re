@@ -1,5 +1,7 @@
 #ifndef SMPLTREK_EMULATOR_CACHE_H
 #define SMPLTREK_EMULATOR_CACHE_H
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <unordered_map>
 #include <vector>
@@ -14,10 +16,19 @@
 // The sizes are the guest's own L1DCFG and L2CFG modes and the cacheable regions its MAR bits. Not modelled: freeze
 // modes, L1P, the write buffer's merging, and a DMA or host write to a line the cache holds (the cache would then
 // hold stale data on the chip; here the line just stays valid).
+//
+// The write buffer, an estimate: a store that misses L1D and hits L2 (or L2 RAM) takes an entry, the entries drain
+// one every `buffer_drain` cycles, and a store that finds all `buffer_depth` entries taken waits for the oldest. The
+// wait is counted in `write_buffer_stalls`; the CPU here is not held, so the buffer keeps its own clock (the CPU's
+// cycles plus the waits so far). Depth 7 and 6 cycles fit Enaga's unit session 22 (a store a line in bursts of 16,
+// 256 and 1,024: 2.2, 4.5 and 4.6 cycles a store above the loop's own) and give 5.0 a word store in a long run
+// against session 21's 5.3. L2 store misses keep their own cost and take no entry. On Enaga's CAPACITY workload the
+// waits come to 2.2 to 2.8 a store and the estimate falls further below the unit than with a flat 5.3 a store
+// (unit session 22 against this model, 2026-12-07), so cache_report charges them only in BUFFER_COSTS.
 class CacheModel {
 public:
     struct Row { uint64_t loads = 0, stores = 0, l1d_load_misses = 0, l1d_store_misses = 0, l2_load_misses = 0,
-                          l2_store_misses = 0, l2_writebacks = 0, uncached = 0; };
+                          l2_store_misses = 0, l2_writebacks = 0, uncached = 0, write_buffer_stalls = 0; };
 private:
     struct Level {
         unsigned ways, shift; uint32_t sets = 0;
@@ -57,12 +68,36 @@ private:
         ++(store ? row.l2_store_misses : row.l2_load_misses);
         if (l2.sets && l2.allocate(address, store).dirty) row.l2_writebacks++;
     }
-    void line(Row &row, uint32_t at, bool store) {
+    std::array<uint64_t, 32> buffer{}; // when each entry has drained, oldest first from buffer_head
+    unsigned buffer_head = 0, buffer_used = 0;
+    uint64_t buffer_waited = 0;
+    void buffered(Row &row, uint64_t now) {
+        uint64_t t = now + buffer_waited;
+        while (buffer_used && buffer[buffer_head] <= t) { buffer_head = (buffer_head + 1) % buffer.size(); buffer_used--; }
+        if (buffer_used >= buffer_depth) {
+            uint64_t wait = buffer[buffer_head] - t;
+            row.write_buffer_stalls += wait; buffer_waited += wait; t += wait;
+            buffer_head = (buffer_head + 1) % buffer.size(); buffer_used--;
+        }
+        uint64_t start = buffer_used ? std::max(t, buffer[(buffer_head + buffer_used - 1) % buffer.size()]) : t;
+        buffer[(buffer_head + buffer_used) % buffer.size()] = start + buffer_drain;
+        buffer_used++;
+    }
+    void drain(Row &row, uint64_t now) { // a load that misses L1D waits until the buffer is empty
+        if (!buffer_read_waits || !buffer_used) return;
+        uint64_t t = now + buffer_waited, last = buffer[(buffer_head + buffer_used - 1) % buffer.size()];
+        if (last > t) { row.write_buffer_stalls += last - t; buffer_waited += last - t; }
+        buffer_used = 0;
+    }
+    void line(Row &row, uint32_t at, bool store, uint64_t now) {
         bool internal = l2_ram && ((at >= 0x00800000u && at < 0x00840000u) || (at >= 0x11800000u && at < 0x11840000u));
         if (!internal && !cacheable[at >> 24]) { row.uncached++; return; }
         if (auto *held = l1d.find(at)) { held->dirty |= store; return; }
         ++(store ? row.l1d_store_misses : row.l1d_load_misses);
+        if (!store) drain(row, now);
+        uint64_t l2_store_misses = row.l2_store_misses;
         if (!internal) level2(row, at, store);
+        if (store && row.l2_store_misses == l2_store_misses) buffered(row, now);
         if (store || !l1d.sets) return;
         // The line replaced in L1D goes back to L2 if it was written (a victim writeback, SPRUFK5A 3.5.2).
         auto old = l1d.allocate(at, false);
@@ -73,19 +108,22 @@ private:
     }
 public:
     bool enabled = false;
+    unsigned buffer_depth = 7, buffer_drain = 6; // at most 32 entries
+    bool buffer_read_waits = false;
     std::vector<bool> cacheable = std::vector<bool>(256); // by MAR index, address >> 24
     static uint32_t l1d_bytes(uint32_t mode) { return mode == 0 ? 0 : mode >= 4 ? 32768 : 2048u << mode; }
     static uint32_t l2_bytes(uint32_t mode) { return mode == 0 ? 0 : mode >= 4 ? 262144 : 16384u << mode; }
     // A mode change invalidates the cache (SPRUFK5A 3.3.4, 4.3.4).
     void l1d_mode(uint32_t mode) { l1d.resize(l1d_bytes(mode)); }
     void l2_mode(uint32_t mode) { l2.resize(l2_bytes(mode)); l2_ram = l2_bytes(mode) < 262144; }
-    void clear() { rows.clear(); lost_lines = lost_bytes = 0; lost.clear(); }
+    void clear() { rows.clear(); lost_lines = lost_bytes = 0; lost.clear(); buffer_used = 0; buffer_waited = 0; }
     // `interrupt` is the CPU interrupt the access ran in (the outermost, if they nest), 0 outside any.
-    void access(uint32_t pc, uint32_t interrupt, uint32_t address, uint32_t size, bool store) {
+    // `now`: the CPU's cycle count, for the write buffer.
+    void access(uint32_t pc, uint32_t interrupt, uint32_t address, uint32_t size, bool store, uint64_t now = 0) {
         Row &row = rows[uint64_t(interrupt) << 32 | pc];
         ++(store ? row.stores : row.loads);
         uint32_t last = (address + size - 1) & ~63u;
-        for (uint32_t at = address & ~63u;; at += 64) { line(row, at, store); if (at == last) break; }
+        for (uint32_t at = address & ~63u;; at += 64) { line(row, at, store, now); if (at == last) break; }
     }
     // Block and global coherence operations. `keep` is a writeback that leaves the lines valid; `writes_back` is
     // false for a plain invalidate, which drops what a written line held. An operation on L2 acts on L1D as well

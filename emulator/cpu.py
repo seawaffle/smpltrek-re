@@ -55,6 +55,7 @@ class CPU:
             "stop_at": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint64]),
             "cache_model": (C.c_int, [C.c_void_p, C.c_uint32]),
             "cache_model_lines": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32, C.POINTER(C.c_uint64)]),
+            "cache_write_buffer": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32]),
             "cache_model_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.POINTER(C.c_uint64), C.c_uint32, C.POINTER(C.c_uint64)]),
             "watchdog_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "enable_board": (C.c_int, [C.c_void_p]),
@@ -477,7 +478,7 @@ class CPU:
         return dict(depth=fields[0], cycles=list(fields[1:]))
 
     CACHE_COUNTS = ("loads", "stores", "l1d_load_misses", "l1d_store_misses", "l2_load_misses", "l2_store_misses",
-                    "l2_writebacks", "uncached")
+                    "l2_writebacks", "uncached", "write_buffer_stalls")
 
     def cache_model(self, enabled=True):
         """Count data cache hits and misses of the CPU's loads and stores from here on (core/cache.h). Turning it
@@ -485,6 +486,13 @@ class CPU:
         The guest sees no difference and no cycle is charged; the run is slower (no compiled blocks)."""
         self.ensure_open()
         self.checked(self.lib.c6_cache_model(self.handle, bool(enabled)))
+
+    def cache_write_buffer(self, depth=7, drain=6, read_waits=False):
+        """The cache model's write buffer (core/cache.h), an estimate: `depth` entries, one drained every `drain`
+        cycles; with `read_waits` a load that misses L1D waits until it is empty. The waits are counted in
+        `write_buffer_stalls` and charged to no one."""
+        self.ensure_open()
+        self.checked(self.lib.c6_cache_write_buffer(self.handle, depth, drain, bool(read_waits)))
 
     def cache_model_lost(self):
         """Written cache lines the guest dropped with an invalidate that writes nothing back, since the model was
@@ -511,9 +519,9 @@ class CPU:
         fields = (C.c_uint64 * 4)()
         self.checked(self.lib.c6_cache_model_stats(self.handle, None, None, None, 0, fields))
         count = fields[3]
-        pcs = (C.c_uint32 * max(count, 1))(); contexts = (C.c_uint32 * max(count, 1))(); values = (C.c_uint64 * (8 * max(count, 1)))()
+        pcs = (C.c_uint32 * max(count, 1))(); contexts = (C.c_uint32 * max(count, 1))(); values = (C.c_uint64 * (9 * max(count, 1)))()
         self.checked(self.lib.c6_cache_model_stats(self.handle, pcs, contexts, values, count, fields))
-        rows = [dict(zip(self.CACHE_COUNTS, values[index * 8:index * 8 + 8]), pc=pcs[index], interrupt=contexts[index])
+        rows = [dict(zip(self.CACHE_COUNTS, values[index * 9:index * 9 + 9]), pc=pcs[index], interrupt=contexts[index])
                 for index in range(count)]
         rows.sort(key=lambda row: (row["pc"], row["interrupt"]))
         return dict(enabled=bool(fields[0]), l1d_bytes=fields[1], l2_bytes=fields[2], rows=rows,
