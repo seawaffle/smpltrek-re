@@ -66,7 +66,7 @@ def totals(rows, interrupt=None):
 #   a load that hits L1D 5.1; a load that misses L2 152.5 (147 more); with a written line replaced 210.3 (58 more,
 #   as before); a store to a line in neither cache 160.9 a store, in a run that found L2 holding only clean lines.
 #   Read again, session 17's store run replaced written lines on 6,144 of its 8,192 stores (the first 2,048
-#   replaced clean ones), so its own miss is nearer 142. The isolated tests put an L2 store miss at 140 to 160;
+#   replaced clean ones), so its own miss is about 144 (187.1 less 3/4 of 58). The isolated tests put an L2 store miss at 140 to 160;
 #   129 is kept because Enaga's rings app (8 L2 store misses a frame among other work) matches the unit with it.
 # Not measured: a store that misses L1D and hits L2. UNIT_COSTS charges it nothing.
 UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=0, l2_load_miss=138, l2_store_miss=129, l2_writeback=58)

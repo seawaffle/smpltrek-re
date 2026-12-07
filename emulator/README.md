@@ -1787,7 +1787,7 @@ The STRATA runs above, in Enaga's audio interrupt (CPU interrupt 8) alone:
 **Unit session 20, and the stores that miss L1D (2026-12-07).** Enaga's `tests/apps/memcost` measured on a unit: a load
 that misses L2 at 152.5 cycles (147 more than a hit, against session 17's 138), a written line replaced at 58 more
 (the same), and a store to a line in neither cache at 160.9. Session 17's store figure, read again, had a written line
-replaced on three stores in four, so its own miss is nearer 142. `UNIT_COSTS` is unchanged (the rings app matches the
+replaced on three stores in four, so its own miss is about 144. `UNIT_COSTS` is unchanged (the rings app matches the
 unit with it). Enaga's CAPACITY workload, run here at the unit's seven sizes with the model on (simulated), costs 1.31
 to 1.34 times the emulator's cycles on the unit, and `UNIT_COSTS` explains only 35 to 55% of that gap:
 
