@@ -1850,7 +1850,8 @@ app's scattered layout comes out better with the buffer (3.3% against the unit's
 **Unit session 23 (2026-12-07): the program cache costs sequential code nothing.** Enaga's `code_large`, 4,096
 dependent multiply-adds as 48 KiB of straight-line code (L1P is 32 KiB), reads 5.0 cycles a step on the unit, as
 here. The same steps as a loop (`code_compact`; GCC unrolled it to 32 steps a pass, 128 passes, 166 cycles a pass
-here) read 5.9 on the unit against 5.1 here: 3,300 cycles more in all, either once or about 26 a pass. It isn't a
+here) read 5.9 on the unit against 5.1 here: about 2,900 cycles more in all (24,200 against 21,248), either once
+or about 23 a pass. It isn't a
 cost on every taken branch: CAPACITY lands 9,400 to 22,300 branches a block (counted with a trial counter, not
 kept), and what `UNIT_COSTS` leaves unexplained comes to about one cycle a branch and fits branches worse than
 loads, stores or cycles. The 5 to 6% left in CAPACITY is still unexplained. The writeback read 60 this time (58,
