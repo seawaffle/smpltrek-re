@@ -217,30 +217,33 @@ class Liven(unittest.TestCase):
             self.load(BNB_SYX)
         self.assertEqual(self.load(BNB_SYX, provisional=True)[3], "livenbnb")
 
-    @liven
-    def test_cli_gates(self):
-        import tempfile
+    @staticmethod
+    def run_cli(*args):
+        return subprocess.run([sys.executable, "-B", str(ROOT / "tools/palette_swap.py"), *map(str, args),
+                               "--yes"], capture_output=True, text=True)
 
-        def run(*args):
-            return subprocess.run([sys.executable, "-B", str(ROOT / "tools/palette_swap.py"), *map(str, args),
-                                   "--yes"], capture_output=True, text=True)
+    def test_cli_has_no_liven_targets_or_flag(self):
+        """The command line is walled off from Liven products (2026-12-07): argparse rejects them."""
+        for args in (("x.bin", "--to", "livenbnb"), ("x.bin", "--to", "liven8bit"),
+                     ("x.bin", "--to", "smpltrek", "--provisional")):
+            with self.subTest(args=args):
+                result = self.run_cli(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+
+    @liven
+    def test_cli_refuses_every_liven_source(self):
+        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "p6.syx"
-            refused = run(XFM_SYX, "--to", "livenbnb", "-o", out)
-            self.assertEqual(refused.returncode, 1)
-            self.assertIn("--provisional", refused.stderr)
-            self.assertFalse(out.exists())
-            done = run(XFM_SYX, "--to", "livenbnb", "--provisional", "-o", out)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(integrity.sysex_device(out.read_bytes()), 4)
-            for target in ("smpltrek", "lofi12"):
-                cross = run(XFM_SYX, "--to", target, "-o", Path(tmp) / "x.bin")
-                self.assertEqual(cross.returncode, 1)
-                self.assertIn("different boards", cross.stderr)
-        if LOFI_ZIP.exists():
-            cross = run(LOFI_ZIP, "--to", "livenxfm")
-            self.assertEqual(cross.returncode, 1)
-            self.assertIn("different boards", cross.stderr)
+            container = Path(tmp) / "xfm_container.bin"          # a Liven file without its SysEx wrapping
+            container.write_bytes(ps.read_firmware(XFM_SYX))
+            for source in (XFM_SYX, BNB_SYX, container):
+                for target in ("smpltrek", "lofi12", "cydrums"):
+                    with self.subTest(source=source.name, target=target):
+                        out = Path(tmp) / f"{source.stem}_{target}.out"
+                        result = self.run_cli(source, "--to", target, "-o", out)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn("Liven products are not supported", result.stderr)
+                        self.assertFalse(out.exists())
 
     @liven
     def test_content_bundled_liven_refused(self):

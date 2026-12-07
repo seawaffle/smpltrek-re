@@ -411,7 +411,8 @@ McASP dividers, PaRAM shapes, task priorities) are identical between releases of
 ## H. Palette-swap preparation (2026-12-07)
 
 Static reading for the Liven Bass&Beats palette-swap test plan (Phase 0). Tools: `tools/liven_probes.py`,
-`tools/liven_backup.py`, `tools/patches/sterilise_liven.py`, `palette_swap.py --to liven*`; key map in
+`tools/liven_backup.py`, `tools/patches/sterilise_liven.py`, `palette_swap.convert_syx()` (library only: the
+`palette_swap.py` command line refuses every Liven file); key map in
 [20-liven-key-map](20-liven-key-map.md). "read" = instructions read; "inferred" otherwise.
 
 **Backup (EXPT, kind 6).** The export reads `0x5AA000` bytes from flash `0xA56000` (`0xC13E3474`-`0xC13E3494`,
