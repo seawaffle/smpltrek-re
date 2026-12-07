@@ -1784,6 +1784,34 @@ The STRATA runs above, in Enaga's audio interrupt (CPU interrupt 8) alone:
   the write buffer makes them cost anything, both columns rise together.
 - The main loop's misses (interrupt 0) would add 0.7 points and are not part of an audio load.
 
+**Unit session 20, and the stores that miss L1D (2026-12-07).** Enaga's `tests/apps/memcost` measured on a unit: a load
+that misses L2 at 152.5 cycles (147 more than a hit, against session 17's 138), a written line replaced at 58 more
+(the same), and a store to a line in neither cache at 160.9. Session 17's store figure, read again, had a written line
+replaced on three stores in four, so its own miss is nearer 142. `UNIT_COSTS` is unchanged (the rings app matches the
+unit with it). Enaga's CAPACITY workload, run here at the unit's seven sizes with the model on (simulated), costs 1.31
+to 1.34 times the emulator's cycles on the unit, and `UNIT_COSTS` explains only 35 to 55% of that gap:
+
+| Size | Here | Unit | Gap | `UNIT_COSTS` estimate | Left | Stores missing L1D |
+|---|---|---|---|---|---|---|
+| 4 x 4 | 113,572 | 152,247 | 38,675 | 13,444 | 25,231 | 2,923 |
+| 10 x 0 | 98,505 | 129,958 | 31,453 | 7,402 | 24,051 | 3,369 |
+| 10 x 2 | 139,510 | 187,293 | 47,783 | 16,914 | 30,869 | 3,636 |
+| 10 x 4 | 179,558 | 239,005 | 59,447 | 24,780 | 34,667 | 3,805 |
+| 10 x 8 | 260,166 | 345,000 | 84,834 | 41,994 | 42,840 | 4,042 |
+| 16 x 4 | 245,518 | 327,167 | 81,649 | 36,615 | 45,034 | 4,594 |
+| 10 x 12 | 340,710 | 446,945 | 106,235 | 58,531 | 47,704 | 4,198 |
+
+What is left fits 5.5 cycles a store that misses L1D and hits L2 plus 0.5 cycles a store. `cache_report.FITTED_COSTS`
+holds that (fitted, not measured); with it the emulator's cycles plus the estimate come within 1.3% of the unit at all
+seven sizes (10 x 4: 238,633 against 239,005). Two checks the fit did not use: CAPACITY's reverb, whose delay-line
+writes make 1,127 such stores a block, comes to 17,456 cycles with the fitted costs against the unit's 18,451 (9,654
+with `UNIT_COSTS`, 6,238 here); the rings app stays at 35.9% (unit 36.2%) and moves from 3.3% to 3.9% (unit 2.8%), so
+the store term is too high for that app's layout. A unit reading of stores that miss L1D and hit L2 would replace the
+fit.
+
+`cpu.cache_model()` called while the model is already on now empties the caches and counts as documented; before, it
+kept them, so a second measurement in one emulation summed with the first.
+
 ### What reaches memory (2026-12-05)
 
 The emulator's memory is always coherent, so a guest that forgets to write a cache back, or invalidates what
@@ -1924,7 +1952,8 @@ channel every 100 ms. Over 400 blocks, with no underrun:
   resampler (a 48 kHz file). It was timed with the sequencer stopped: the pool page's preview stopped playback here.
 - `stock_capacity.py heavy --cache` runs the data cache model too: at the unit's costs the misses in interrupt 5
   would add about 57,400 cycles a block (5.8 points), so about 684,000 (69%) on average. 5,590 stores a block miss
-  L1D and hit L2, which is charged nothing because it is not measured.
+  L1D and hit L2, which `UNIT_COSTS` charges nothing; with `FITTED_COSTS` ("Data cache model" above) the misses
+  add about 124,200, so about 751,000 (75.7%).
 - `stock_capacity.py effects` selects each of the 36 rack effects alone on the FUNK drum project (60 blocks each).
   The cost of `process`, cycles a block (min / mean / max):
 

@@ -3586,11 +3586,13 @@ int c6_micro(void *handle, uint32_t enabled) {
 int c6_cache_model(void *handle, uint32_t enabled) {
     auto m = static_cast<Machine *>(handle);
     return guarded(m, [&] {
-        if (enabled && !m->data_cache.enabled) {
-            // Compiled blocks reach RAM without the interpreter's load and store paths: off while the model runs.
-            m->cache_blocks = m->blocks_enabled; m->blocks_enabled = false; m->loop_native = nullptr;
-            m->cache_configure(); m->data_cache.clear();
-        } else if (!enabled && m->data_cache.enabled) m->blocks_enabled = m->cache_blocks;
+        if (enabled) {
+            if (!m->data_cache.enabled) {
+                // Compiled blocks reach RAM without the interpreter's load and store paths: off while the model runs.
+                m->cache_blocks = m->blocks_enabled; m->blocks_enabled = false; m->loop_native = nullptr;
+            }
+            m->cache_configure(); m->data_cache.clear();   // every call starts afresh, also when it is already on
+        } else if (m->data_cache.enabled) m->blocks_enabled = m->cache_blocks;
         m->data_cache.enabled = enabled != 0;
     });
 }

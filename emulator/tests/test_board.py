@@ -1788,8 +1788,12 @@ class Board(unittest.TestCase):
             costs = dict(l1d_load_miss=10, l1d_store_miss=0, l2_load_miss=200, l2_store_miss=150, l2_writeback=50)
             self.assertEqual(cache_report.estimate(inside, costs), 200)   # one load that missed both: charged once
             self.assertEqual(cache_report.estimate(inside), 138)          # at the costs measured on a unit
+            # The fitted costs add 0.5 a store and 5.5 a store that missed L1D and hit L2: the handler made none.
+            self.assertEqual(cache_report.estimate(inside, cache_report.FITTED_COSTS), 138 + 0.5 * inside["stores"])
             report = cache_report.text(stats, table, interrupt=4, costs=costs)
             self.assertIn("in CPU interrupt 4", report); self.assertIn("handler", report); self.assertNotIn("main", report)
+            cpu.cache_model()                                     # again while on: empty counts, as documented
+            self.assertEqual(cpu.cache_model_stats()["rows"], [])
 
     def test_on_chip_memory_taken_by_a_cache_is_not_ram(self):
         # SPRUFK5A: a cache takes its memory from the top down. L1D is 32 KiB at 0x00F00000 and 0x11F00000, L2
