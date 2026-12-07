@@ -1847,6 +1847,15 @@ misses L1D wait for the buffer to empty (`read_waits`) changes the result by les
 app's scattered layout comes out better with the buffer (3.3% against the unit's 2.8%; 3.9% with the flat cost).
 `UNIT_COSTS` keeps the flat 5.3.
 
+**Unit session 23 (2026-12-07): the program cache costs sequential code nothing.** Enaga's `code_large`, 4,096
+dependent multiply-adds as 48 KiB of straight-line code (L1P is 32 KiB), reads 5.0 cycles a step on the unit, as
+here. The same steps as a loop (`code_compact`; GCC unrolled it to 32 steps a pass, 128 passes, 166 cycles a pass
+here) read 5.9 on the unit against 5.1 here: 3,300 cycles more in all, either once or about 26 a pass. It isn't a
+cost on every taken branch: CAPACITY lands 9,400 to 22,300 branches a block (counted with a trial counter, not
+kept), and what `UNIT_COSTS` leaves unexplained comes to about one cycle a branch and fits branches worse than
+loads, stores or cycles. The 5 to 6% left in CAPACITY is still unexplained. The writeback read 60 this time (58,
+58.5, 66.7 before); it stays at 58.
+
 `cpu.cache_model()` called while the model is already on now empties the caches and counts as documented; before, it
 kept them, so a second measurement in one emulation summed with the first.
 
