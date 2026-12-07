@@ -27,11 +27,21 @@ PROFILES = {
     "livenxfm": {"cmtd": 0xD6D0F0EB, "mmtd": 0xB7B66668},
     "cydrums": {"cmtd": 0x9763BE13, "mmtd": 0x2C577CBB},
 }
+# Single-release fits (one official file each, 2026-12-07): every (message, CRC) pair admits a fitted seed, so
+# these prove nothing until a unit accepts a file sealed with them (Liven plan Phase 2 P4 for cmtd, Phase 3 W1 for
+# mmtd). Usable only with provisional=True / --provisional, and every printout marks them.
+PROVISIONAL = {
+    "livenbnb": {"cmtd": 0x16A49780, "mmtd": 0x98EB9D96},                         # Bass&Beats 1.1.27
+    "livenmega": {"cmtd": 0xE2E19B2E, "mmtd": 0x53346B44},                        # Mega Synthesis 1.1.37
+    "livenambient": {"cmtd": 0x6FDEF156, "pmtd": 0x9CA23844, "mmtd": 0x2D84003D},  # Ambient 0 1.5.45
+}
 # CyDrums shares family word 8 with ELZ_1 play but has different seeds (profile added 2026-11-18, when
 # 2.0.97 beta recovered the same two seeds as 1.1.84).
 # The family word equals the SysEx device byte of the Liven updates (2026-11-12).
 FAMILY_WORD = {"smpltrek": 5, "lofi12": 12, "elz1play": 8, "liven8bit": 2, "livenlofi12": 7, "livenxfm": 3,
-               "cydrums": 8}
+               "cydrums": 8, "livenbnb": 4, "livenmega": 11, "livenambient": 13}
+PROVISIONAL_NOTE = ("PROVISIONAL: {} seeds are a single-release fit; a match only shows the fit reproduces the "
+                    "official file, not that the bootloader uses these seeds.")
 LEGACY = "elz1"  # the original ELZ_1's layout (parse_legacy): verify only, every CRC a plain CRC-32
 SYSEX_HEADER = b"\xf0\x00\x48\x04\x00\x00"  # manufacturer 00 48 04, then device byte, 7F, command
 
@@ -141,31 +151,40 @@ def checksum(data, image, seed):
     return zlib.crc32(b[12:], crc)
 
 
-def seed_for(profile, tag):
+def seeds(profile, provisional=False):
+    """A profile's seeds; a PROVISIONAL (single-release fit) profile only when explicitly allowed."""
+    if profile in PROVISIONAL:
+        require(provisional, f"profile {profile} is a single-release fit, not validated; it needs --provisional")
+        return PROVISIONAL[profile]
+    return PROFILES[profile]
+
+
+def seed_for(profile, tag, provisional=False):
     """The profile's seed for an image type; refuses types the profile has no seed for (e.g. a pmtd under
     the cydrums profile, which shares family word 8 with ELZ_1 play)."""
-    require(tag in PROFILES[profile], f"profile {profile} has no seed for a {tag} image")
-    return PROFILES[profile][tag]
+    table = seeds(profile, provisional)
+    require(tag in table, f"profile {profile} has no seed for a {tag} image")
+    return table[tag]
 
 
-def verify(data, profile, allow_family_mismatch=False):
+def verify(data, profile, allow_family_mismatch=False, provisional=False):
     images = parse(data)
     if not allow_family_mismatch:
         require(word(data, 16) == FAMILY_WORD[profile], "family word differs from selected profile")
     return [
-        (image, word(data, image.offset + 8), checksum(data, image, seed_for(profile, image.tag)))
+        (image, word(data, image.offset + 8), checksum(data, image, seed_for(profile, image.tag, provisional)))
         for image in images
     ]
 
 
-def reseal(data, profile, allow_family_mismatch=False):
+def reseal(data, profile, allow_family_mismatch=False, provisional=False):
     images = parse(data)
     if not allow_family_mismatch:
         require(word(data, 16) == FAMILY_WORD[profile], "family word differs from selected profile")
     result = bytearray(data)
     # The parent's CRC includes the children's stored CRC fields.
     for image in images[1:] + images[:1]:
-        value = checksum(result, image, seed_for(profile, image.tag))
+        value = checksum(result, image, seed_for(profile, image.tag, provisional))
         struct.pack_into("<I", result, image.offset + 8, value)
     return bytes(result)
 
@@ -212,6 +231,43 @@ def unpack7(encoded):
         for n, byte in enumerate(group[1:]):
             out.append(byte | (group[0] >> (6 - n) & 1) << 7)
     return bytes(out)
+
+
+def pack7(raw):
+    """Inverse of unpack7: each group of up to seven bytes goes behind one byte holding their top bits."""
+    out = bytearray()
+    for start in range(0, len(raw), 7):
+        group = raw[start:start + 7]
+        out.append(sum((byte >> 7) << (6 - n) for n, byte in enumerate(group)))
+        out.extend(byte & 0x7F for byte in group)
+    return bytes(out)
+
+
+SYSEX_CHUNK = 210  # raw bytes per command-1 message (240 packed, 250 with framing)
+
+
+def wrap_sysex(container, device):
+    """Pack a cmtd container as a Liven update (.syx), the inverse of unwrap_sysex.
+
+    Command 0 carries the container length, command 1 the data in 210-byte chunks, command 2 closes; no bytes
+    between or after messages. Reproduces all ten official Liven files byte for byte (test_integrity.py).
+    """
+    require(0 <= device <= 0x7F, "SysEx device byte must be 7-bit")
+    head = SYSEX_HEADER + bytes([device, 0x7F])
+
+    def message(command, payload):
+        return head + bytes([command]) + pack7(payload) + b"\xf7"
+
+    parts = [message(0, struct.pack("<I", len(container)))]
+    parts += [message(1, container[i:i + SYSEX_CHUNK]) for i in range(0, len(container), SYSEX_CHUNK)]
+    parts.append(message(2, b""))
+    return b"".join(parts)
+
+
+def sysex_device(data):
+    """The device byte of a Liven .syx (byte 6 of its first message)."""
+    require(data[:6] == SYSEX_HEADER and len(data) > 7, "not a Liven SysEx update")
+    return data[6]
 
 
 def unwrap_sysex(data):
@@ -270,13 +326,17 @@ def main():
         sub = commands.add_parser(command)
         sub.add_argument("paths", nargs="+", type=Path)
         if command == "verify":
-            sub.add_argument("--profile", choices=[*PROFILES, LEGACY], required=True)
+            sub.add_argument("--profile", choices=[*PROFILES, *PROVISIONAL, LEGACY], required=True)
             sub.add_argument("--allow-family-mismatch", action="store_true",
                              help="use the profile's seeds even if the cmtd family word disagrees (probe files)")
+            sub.add_argument("--provisional", action="store_true",
+                             help=f"allow a single-release fitted profile ({', '.join(PROVISIONAL)})")
     sub = commands.add_parser("reseal", help="write a new local file with recalculated CRC fields")
-    sub.add_argument("--profile", choices=PROFILES, required=True)
+    sub.add_argument("--profile", choices=[*PROFILES, *PROVISIONAL], required=True)
     sub.add_argument("--allow-family-mismatch", action="store_true",
                      help="use the profile's seeds even if the cmtd family word disagrees (probe files)")
+    sub.add_argument("--provisional", action="store_true",
+                     help=f"allow a single-release fitted profile ({', '.join(PROVISIONAL)})")
     sub.add_argument("input", type=Path, help=".bin, official .zip, or Liven .syx (unwrapped first)")
     sub.add_argument("output", type=Path, help="new file (never overwritten); always a bare cmtd container")
     args = parser.parse_args()
@@ -284,12 +344,14 @@ def main():
         if args.command == "reseal":
             found = list(inputs([args.input]))
             require(len(found) == 1, f"{args.input} holds {len(found)} update files; reseal takes one")
-            result = reseal(found[0][1], args.profile, args.allow_family_mismatch)
+            result = reseal(found[0][1], args.profile, args.allow_family_mismatch, args.provisional)
             with args.output.open("xb") as output:
                 output.write(result)
             note = (" (the bare cmtd container: .syx inputs are unwrapped and not re-packed as SysEx)"
                     if args.input.suffix.lower() == ".syx" else "")
             print(f"Wrote {args.output}{note}; offline CRC repair only, device acceptance untested.")
+            if args.profile in PROVISIONAL:
+                print(PROVISIONAL_NOTE.format(args.profile))
             return 0
         failures = total = 0
         files = 0
@@ -301,7 +363,7 @@ def main():
                     print(f"  {image.tag} seed={recover_seed(data, image):08x} (single-sample fit)")
             else:
                 results = (verify_legacy(data) if args.profile == LEGACY
-                           else verify(data, args.profile, args.allow_family_mismatch))
+                           else verify(data, args.profile, args.allow_family_mismatch, args.provisional))
                 for image, stored, calculated in results:
                     ok = stored == calculated
                     total += 1
@@ -310,6 +372,8 @@ def main():
         require(files, "no update files among the inputs")
         if args.command == "verify":
             print(f"{total - failures}/{total} integrity fields match")
+            if args.profile in PROVISIONAL:
+                print(PROVISIONAL_NOTE.format(args.profile))
         return int(bool(failures))
     except (ValueError, OSError, struct.error, KeyError, zipfile.BadZipFile) as error:
         print(f"error: {error}", file=sys.stderr)

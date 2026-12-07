@@ -108,6 +108,18 @@ class SyntheticIntegrityTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 integrity.parse_legacy(bad)
 
+    def test_sysex_wrap_round_trip(self):
+        """pack7/wrap_sysex invert unpack7/unwrap_sysex for every tail length, with high bits set (no firmware)."""
+        for length in (0, 1, 6, 7, 8, 209, 210, 211, 421):
+            raw = bytes((i * 37 + 0x80) & 0xFF for i in range(length))
+            self.assertEqual(integrity.unpack7(integrity.pack7(raw)), raw)
+            self.assertTrue(all(b < 0x80 for b in integrity.pack7(raw)))
+        syx = integrity.wrap_sysex(self.sealed, 5)
+        self.assertEqual(integrity.unwrap_sysex(syx), self.sealed)
+        self.assertEqual(integrity.sysex_device(syx), 5)
+        with self.assertRaises(ValueError):
+            integrity.wrap_sysex(self.sealed, 0x80)
+
     def test_parse_layout(self):
         images = integrity.parse(self.sealed)
         self.assertEqual([i.tag for i in images], ["cmtd", "pmtd", "mmtd"])
@@ -264,8 +276,8 @@ class IntegrityTests(unittest.TestCase):
     def test_all_modern_descriptors(self):
         files = images = 0
         for path in sorted(list((ROOT / "firmware").rglob("*.zip")) + list((ROOT / "firmware").rglob("*.syx"))):
-            if path.name == "CyDrums_folder.zip" or path.name.startswith("ELZ_1 v"):
-                continue  # card content folder; the original ELZ_1's legacy header layout
+            if path.name == "CyDrums_folder.zip" or path.name.startswith("ELZ_1 v") or "downloads" in path.parts:
+                continue  # card content folder; the original ELZ_1's legacy header layout; content files
             for _, data in integrity.inputs([path]):
                 parsed = integrity.parse(data)
                 files += 1
@@ -336,6 +348,31 @@ class IntegrityTests(unittest.TestCase):
             self.assertEqual(integrity.word(data, 4), len(data))
             with self.assertRaises(ValueError):
                 integrity.unwrap_sysex(raw[:-250])  # a data message lost: length mismatch
+
+    @needs("firmware/other/LIVEN_BnB_SYSTEM_1_1_27.syx", "firmware/other/LIVEN_MEGA_SYSTEM_1_1_37.syx",
+           "firmware/other/LIVEN_AMBIENT_1_5_45.syx")
+    def test_provisional_profiles_need_the_flag(self):
+        """The single-release fits reproduce their one file, and are refused unless provisional=True (plan T2)."""
+        for profile, name in (("livenbnb", "LIVEN_BnB_SYSTEM_1_1_27"), ("livenmega", "LIVEN_MEGA_SYSTEM_1_1_37"),
+                              ("livenambient", "LIVEN_AMBIENT_1_5_45")):
+            with self.subTest(profile=profile):
+                data = firmware(f"firmware/other/{name}.syx")
+                with self.assertRaises(ValueError):
+                    integrity.verify(data, profile)
+                with self.assertRaises(ValueError):
+                    integrity.reseal(data, profile)
+                self.assertTrue(all(a == b for _, a, b in integrity.verify(data, profile, provisional=True)))
+                self.assertEqual(integrity.reseal(data, profile, provisional=True), data)
+                for image in integrity.parse(data):
+                    self.assertEqual(integrity.recover_seed(data, image), integrity.PROVISIONAL[profile][image.tag])
+
+    @needs_set("other/LIVEN_*.syx", 10)
+    def test_liven_sysex_rewrap_is_exact(self):
+        """wrap_sysex(unwrap_sysex(f), device) gives every official Liven file back byte for byte (plan T1)."""
+        for path in sorted((ROOT / "firmware/other").glob("LIVEN_*.syx")):
+            with self.subTest(file=path.name):
+                raw = path.read_bytes()
+                self.assertEqual(integrity.wrap_sysex(integrity.unwrap_sysex(raw), integrity.sysex_device(raw)), raw)
 
     @needs("firmware/other/LIVEN_LOFI_SYSTEM_2_1_65.syx", "firmware/smpltrek/SmplTrek v3.2.174.zip")
     def test_cli_reseal_takes_syx_and_zip(self):

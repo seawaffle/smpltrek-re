@@ -46,6 +46,7 @@ which installs an update from the card even when the installed system does not s
 | [15-liven](15-liven.md), [16-elz1-play-minimal](16-elz1-play-minimal.md), [17-elz1](17-elz1.md) | Per-product static profiles: image, tasks, hardware use, formats and protocols (the Liven SysEx backup), release history |
 | [18-cydrums-wavetables-howto](18-cydrums-wavetables-howto.md) | Step by step: replacing CyDrums wavetables with your own (`tools/cydrums_wavetables.py`) |
 | [19-unused-chip-features](19-unused-chip-features.md) | Parts of the DSP chip the stock firmware never uses (PRU cores, memory protection, spare timers and DMA, ...), each with its manual reference |
+| [20-liven-key-map](20-liven-key-map.md) | Which Bass&Beats button does what when a donor Liven app runs on it (identical 2 x 16 matrices, function table per donor) |
 
 Evidence levels used throughout:
 - **device**: seen on the unit (recorded in [experiments/](../experiments/README.md));
