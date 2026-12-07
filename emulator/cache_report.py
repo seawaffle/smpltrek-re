@@ -54,30 +54,29 @@ def totals(rows, interrupt=None):
     return {name: sum(row[name] for row in rows if interrupt is None or row["interrupt"] == interrupt) for name in CPU.CACHE_COUNTS}
 
 
-# What a miss costs in CPU cycles, measured on a SmplTrek (Enaga's unit session 17, 2026-12-05, `readings cache`:
-# dependent loads in cacheable DDR with interrupts off, timed with TSCL):
-#   a load that hits L1D                      5.0 cycles (the baseline: the emulator already charges it)
-#   a load that misses L1D, served by L2     18.0        -> 13 more
-#   a load that misses L2, served by DDR    143.1        -> 138 more
-#   the same, replacing a written L2 line   200.8        -> a writeback is 58 more
-#   stores, one a line, missing both        187.1 each over 1 MiB -> 129 for the store's own miss, taking every
-#                                                        store as replacing a written line
-# Unit session 20 (2026-12-07, Enaga's tests/apps/memcost, pointer chases, the least of 7 runs, interrupts on):
-#   a load that hits L1D 5.1; a load that misses L2 152.5 (147 more); with a written line replaced 210.3 (58 more,
-#   as before); a store to a line in neither cache 160.9 a store, in a run that found L2 holding only clean lines.
-#   Read again, session 17's store run replaced written lines on 6,144 of its 8,192 stores (the first 2,048
-#   replaced clean ones), so its own miss is about 144 (187.1 less 3/4 of 58). The isolated tests put an L2 store miss at 140 to 160;
-#   129 is kept because Enaga's rings app (8 L2 store misses a frame among other work) matches the unit with it.
-# Not measured: a store that misses L1D and hits L2. UNIT_COSTS charges it nothing.
-UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=0, l2_load_miss=138, l2_store_miss=129, l2_writeback=58)
+# What a miss costs in CPU cycles, measured on a SmplTrek by Enaga's unit sessions 17, 20 and 21 (2026-12-05 to
+# 2026-12-07; session 17's `readings cache`, then tests/apps/memcost; TSCL, the least of several runs). Each cost is
+# the unit's figure less the same loop's cycles in this emulator, which charges no miss: memcost run here reads
+# 5.0 a dependent load, 1.4 an independent one, 1.0 a word store, 1.2 a store a line.
+#   a load that misses L1D, served by L2 (dependent)     18.0 (s17, s21)           -> 13 more
+#     the same, eight in flight                           8.1 (s21)                -> 6.7 more: L2 hits overlap
+#   a load that misses L2, served by DDR (dependent)    143.1, 152.5, 151.5       -> 147 more (s20, s21)
+#     the same, independent                             153.0 (s21)              -> 151 more: L2 misses don't
+#   the same, replacing a written L2 line               200.8, 210.3, 210.0       -> a writeback is 58 more
+#   a store that misses L1D, hitting L2 (word stores)     6.3 (s21)                -> 5.3 more
+#   a store missing both, replacing a clean line        160.9, 161.1 (s20, s21)  -> 160 more
+#   stores missing both, three in four replacing a written line   187.1 (s17)
+# l1d_load_miss is the dependent figure (13), so streaming loads are charged up to twice what they cost. The L2
+# store miss is charged 129 plus a writeback's 58, session 17's sustained 187, because with 160 plus 58 the rings
+# app (a store miss replacing a written line on every ring write) comes out 3.8 points above the unit, while 129
+# brings it within 0.6: a store's writeback seems to overlap the store. A clean replacement is charged 31 too little.
+UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=5.3, l2_load_miss=147, l2_store_miss=129, l2_writeback=58)
 ASSUMED_COSTS = UNIT_COSTS   # the name before the costs were measured
-# Fitted, not measured: the unit's costs plus 5.5 cycles a store that misses L1D and hits L2 and 0.5 a store of
-# any kind, the least-squares fit of what UNIT_COSTS leaves unexplained in Enaga's CAPACITY workload at seven sizes
-# (unit session 20 against this emulator: residual 24,000 to 48,000 cycles a block; with these costs every size is
-# within 1.3% of the unit). Checked on what the fit did not use: CAPACITY's reverb (its send part, 6,238 here,
-# 18,451 on the unit) comes to 17,456 with these costs and 9,654 with UNIT_COSTS; the rings app's two layouts
-# come to 35.9% and 3.9% of the CPU against the unit's 36.2% and 2.8%.
-FITTED_COSTS = dict(UNIT_COSTS, l1d_store_miss=5.5, store=0.5)
+# Fitted, not measured: UNIT_COSTS plus 0.5 cycles a store of any kind. With UNIT_COSTS, Enaga's CAPACITY workload
+# (seven sizes, unit session 20 against this emulator) comes out 4.7 to 6.2% below the unit; the rest scales with
+# the loads, the stores and the core's cycles alike, so where it comes from isn't known (the program cache isn't
+# modelled, for one). The per-store term is one way to carry it; with it every size is within 1.1% of the unit.
+FITTED_COSTS = dict(UNIT_COSTS, store=0.5)
 
 
 def estimate(counts, costs=UNIT_COSTS):

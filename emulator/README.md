@@ -1740,17 +1740,24 @@ main loop's. A handler that never returns with `B IRP` is not seen to end; nothi
 Enaga or stock.
 
 `cache_report.estimate(counts, costs)` turns counts into the cycles they would add on the chip; the emulator
-itself still charges none. `cache_report.UNIT_COSTS` are **measured on a SmplTrek** (Enaga's unit session 17,
-2026-12-05: dependent loads in cacheable DDR, interrupts off, timed with TSCL):
+itself still charges none. `cache_report.UNIT_COSTS` are **measured on a SmplTrek** (Enaga's unit sessions 17, 20
+and 21, 2026-12-05 to 07: timed loops in cacheable DDR, TSCL; each cost is the unit's figure less the same loop's
+cycles here, where no miss is charged). Updated 2026-12-07 after session 21; the session 17 set was 13, 0, 138, 129
+and 58.
 
 | Access | Cycles on the unit | Charged by `estimate` |
 |---|---|---|
-| a load that hits L1D | 5.0 | nothing: the emulator's own cost |
-| a load that misses L1D, served by L2 | 18.0 | 13 |
-| a load that misses L2, served by DDR | 143.1 | 138 |
-| the same, replacing a written L2 line | 200.8 | 138, and 58 for the writeback |
-| stores, one a line, missing both, sustained | 187.1 each | 129, and 58 for the writeback |
-| a store that misses L1D and hits L2 | not measured | 0: the write buffer takes it |
+| a load that hits L1D | 5.0 to 5.1 | nothing: the emulator's own cost |
+| a load that misses L1D, served by L2 | 18.0 dependent (s17, s21); 8.1 eight in flight (s21) | 13 (the dependent figure) |
+| a load that misses L2, served by DDR | 143.1, 152.5, 151.5 dependent; 153.0 independent (s21) | 147 |
+| the same, replacing a written L2 line | 200.8, 210.3, 210.0 | 147, and 58 for the writeback |
+| a store that misses L1D and hits L2 | 6.3 a word store (s21; 1.0 here) | 5.3 |
+| a store missing both, replacing a clean line | 160.9, 161.1 (s20, s21) | 129 (31 too little) |
+| stores missing both, three in four replacing a written line | 187.1 (s17) | 129, and 58 for the writeback |
+
+L2 hits overlap when loads don't depend on each other; L2 misses don't overlap at all. The store miss is kept at 129
+plus 58 rather than 160 plus 58 because the rings app (below), whose store misses replace written lines, comes out
+3.8 points above the unit with the latter and within 0.6 with the former.
 
 **Checked against a unit (Enaga's `tests/apps/rings`, session 17 build `4f060a6`, simulated here).** The app does
 the same work on eight 64 KiB rings in two layouts, one with every write head in one L2 set:
@@ -1787,11 +1794,11 @@ The STRATA runs above, in Enaga's audio interrupt (CPU interrupt 8) alone:
 **Unit session 20, and the stores that miss L1D (2026-12-07).** Enaga's `tests/apps/memcost` measured on a unit: a load
 that misses L2 at 152.5 cycles (147 more than a hit, against session 17's 138), a written line replaced at 58 more
 (the same), and a store to a line in neither cache at 160.9. Session 17's store figure, read again, had a written line
-replaced on three stores in four, so its own miss is about 144. `UNIT_COSTS` is unchanged (the rings app matches the
-unit with it). Enaga's CAPACITY workload, run here at the unit's seven sizes with the model on (simulated), costs 1.31
-to 1.34 times the emulator's cycles on the unit, and `UNIT_COSTS` explains only 35 to 55% of that gap:
+replaced on three stores in four, so its own miss is about 144. Enaga's CAPACITY workload, run here at the unit's
+seven sizes with the model on (simulated), costs 1.31 to 1.34 times the emulator's cycles on the unit, and session
+17's costs explain only 35 to 55% of that gap:
 
-| Size | Here | Unit | Gap | `UNIT_COSTS` estimate | Left | Stores missing L1D |
+| Size | Here | Unit | Gap | Session 17 costs' estimate | Left | Stores missing L1D |
 |---|---|---|---|---|---|---|
 | 4 x 4 | 113,572 | 152,247 | 38,675 | 13,444 | 25,231 | 2,923 |
 | 10 x 0 | 98,505 | 129,958 | 31,453 | 7,402 | 24,051 | 3,369 |
@@ -1801,13 +1808,30 @@ to 1.34 times the emulator's cycles on the unit, and `UNIT_COSTS` explains only 
 | 16 x 4 | 245,518 | 327,167 | 81,649 | 36,615 | 45,034 | 4,594 |
 | 10 x 12 | 340,710 | 446,945 | 106,235 | 58,531 | 47,704 | 4,198 |
 
-What is left fits 5.5 cycles a store that misses L1D and hits L2 plus 0.5 cycles a store. `cache_report.FITTED_COSTS`
-holds that (fitted, not measured); with it the emulator's cycles plus the estimate come within 1.3% of the unit at all
-seven sizes (10 x 4: 238,633 against 239,005). Two checks the fit did not use: CAPACITY's reverb, whose delay-line
-writes make 1,127 such stores a block, comes to 17,456 cycles with the fitted costs against the unit's 18,451 (9,654
-with `UNIT_COSTS`, 6,238 here); the rings app stays at 35.9% (unit 36.2%) and moves from 3.3% to 3.9% (unit 2.8%), so
-the store term is too high for that app's layout. A unit reading of stores that miss L1D and hit L2 would replace the
-fit.
+What was left fitted 5.5 cycles a store that misses L1D and hits L2 plus 0.5 cycles a store.
+
+**Unit session 21 (2026-12-07) measured that store: 6.3 cycles a word store to lines L2 holds and L1D doesn't**,
+against 1.0 for the same loop here, so 5.3 more; it is now in `UNIT_COSTS`. Session 21 also put the dependent L1D
+miss at 18.0 again, overlapped L1D misses at 8.1 (1.4 here), and independent L2 misses at 153.0, no faster than
+dependent ones. With the updated `UNIT_COSTS`, CAPACITY comes out 4.7 to 6.2% below the unit at every size:
+
+| Size | Here plus `UNIT_COSTS` estimate | Here plus `FITTED_COSTS` estimate | Unit |
+|---|---|---|---|
+| 4 x 4 | 142,847 (−6.2%) | 150,590 (−1.1%) | 152,247 |
+| 10 x 0 | 123,807 (−4.7%) | 131,026 (+0.8%) | 129,958 |
+| 10 x 2 | 176,157 (−5.9%) | 186,497 (−0.4%) | 187,293 |
+| 10 x 4 | 225,312 (−5.7%) | 238,761 (−0.1%) | 239,005 |
+| 10 x 8 | 325,204 (−5.7%) | 344,810 (−0.1%) | 345,000 |
+| 16 x 4 | 307,817 (−5.9%) | 326,971 (−0.1%) | 327,167 |
+| 10 x 12 | 423,946 (−5.1%) | 449,780 (+0.6%) | 446,945 |
+
+The 4.7 to 6.2% left fits a cost a load, a cost a store or a share of the core's cycles equally well, so its source
+isn't known (the program cache isn't modelled, for one). `cache_report.FITTED_COSTS` carries it as 0.5 cycles a store
+(fitted, not measured). CAPACITY's reverb, whose delay-line writes make 1,127 stores a block that miss L1D and hit
+L2, comes to 15,691 cycles with `UNIT_COSTS` and 17,332 with `FITTED_COSTS` (unit 18,451; 6,238 here; 9,654 with
+session 17's costs). The rings app comes to 36.8% (unit 36.2%) and 3.9% (unit 2.8%): its eight scattered stores a
+frame cost less than the measured burst of word stores, which session 22's bursts of 16, 256 and 1,024 lines should
+explain.
 
 `cpu.cache_model()` called while the model is already on now empties the caches and counts as documented; before, it
 kept them, so a second measurement in one emulation summed with the first.
@@ -1950,10 +1974,10 @@ channel every 100 ms. Over 400 blocks, with no underrun:
   with a click); the USB send 23 (no host attached); `audio_render_main`'s own code 17,800.
 - A preview from SAMPLE POOL (the file player through the resampler) costs 13,600 a block, 6,900 of it the
   resampler (a 48 kHz file). It was timed with the sequencer stopped: the pool page's preview stopped playback here.
-- `stock_capacity.py heavy --cache` runs the data cache model too: at the unit's costs the misses in interrupt 5
-  would add about 57,400 cycles a block (5.8 points), so about 684,000 (69%) on average. 5,590 stores a block miss
-  L1D and hit L2, which `UNIT_COSTS` charges nothing; with `FITTED_COSTS` ("Data cache model" above) the misses
-  add about 124,200, so about 751,000 (75.7%).
+- `stock_capacity.py heavy --cache` runs the data cache model too: at the unit's costs (`UNIT_COSTS` after session
+  21) the misses in interrupt 5 would add about 88,200 cycles a block, so about 715,000 (72.1%) on average; with
+  `FITTED_COSTS` ("Data cache model" above) about 124,700, so about 751,600 (75.8%). 5,590 stores a block miss L1D
+  and hit L2. (Session 17's costs gave 57,400 and 69%.)
 - `stock_capacity.py effects` selects each of the 36 rack effects alone on the FUNK drum project (60 blocks each).
   The cost of `process`, cycles a block (min / mean / max):
 
