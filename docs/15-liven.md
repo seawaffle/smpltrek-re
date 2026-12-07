@@ -408,6 +408,254 @@ McASP dividers, PaRAM shapes, task priorities) are identical between releases of
   77, code-built Timer64P0 TCR/TGCR accesses (`+0x20`, `+0x24`; also in Mega, which is otherwise group a).
   8bit warps alone uses a 64-frame block.
 
+## H. Palette-swap preparation (2026-12-07)
+
+Static reading for the Liven Bass&Beats palette-swap test plan (Phase 0). Tools: `tools/liven_probes.py`,
+`tools/liven_backup.py`, `tools/patches/sterilise_liven.py`, `palette_swap.py --to liven*`; key map in
+[20-liven-key-map](20-liven-key-map.md). "read" = instructions read; "inferred" otherwise.
+
+**Backup (EXPT, kind 6).** The export reads `0x5AA000` bytes from flash `0xA56000` (`0xC13E3474`-`0xC13E3494`,
+read request `0xC13DB2E0`) and then takes the kind constant (read), so a backup is flash `0xA56000`-`0x1000000`.
+`kind_magic` `0xC13F87CC` (table `0xC14AFC2C`): kinds 0-6 = `D88DE58D`, `C21F0EB2`, `462CC587`, `7A0B05A5`,
+`52ACA4D5`, `E70DB8B1`, `6BF095E0`; kind length `0xC13F8BEC` gives `0x5AA000` for kind 6 (read). 8bit 3.0.76's
+kinds 0-4 for comparison: `366F01E3`, `A9D34B2B` (corrected 2026-12-07 from a mis-transcribed `A9D44B2B`; `0xC0544ABC`, and the CRC of
+Sonicware's 8bit drum-sound files), `B4A1ED69`, `D41C9992`, `DFAD0BCC` (read, `0xC0544A6C`).
+
+**PRESET (`pmtd`) image (read unless marked).** Every app reads a 44-byte header (tag `pmtd`, +12 bit 0 set =
+invalid, +28 partition count, 12-byte entries from +32: tag, offset from the header, length) at a fixed flash offset:
+
+| App | Offset | Partitions | Read where | Missing image |
+|---|---|---|---|---|
+| Bass&Beats 1.1.27 | `0x1C0000` (`0xC13C5870`) | PNSD, PISD at start-up (`0xC13C5864`); PWTD, PKTD, PPTN in factory reset (`0xC13C61F4`) | start-up (inferred) and F.RST | loader returns -1; its caller ignores it and reads an unfilled buffer |
+| XFM 3.0.46 | `0x240000` (`0xC102D9E8`) | PFMD, PPTN | F.RST only (`0xC102D9CC`) | silent, then "  OK" |
+| 8bit 2.0.67 | `0x240000` (`0xC051AE74`) | PMEM, PPTN | F.RST only | silent, then "  OK" |
+| Lofi-12 2.1.65 | `0x180000` (`0xC1F27EB8`) | PPTN | F.RST only | silent, then "  OK" |
+| Mega 1.1.37 | `0x1C0000` (`0xC1FF0178`) | PFMD, PPTN | F.RST only | silent, then "  OK" |
+| Ambient 1.5.45 | `0x1C0000` (`0xC166A158`) | PPTN, PPT2 (PNSD loader without a caller) | F.RST only | silent, then "  OK" |
+
+- No app shows an error, retries or hangs on a missing PRESET image; donors read it only in factory reset, so they
+  boot without one. Bass&Beats' loader has no checksum.
+- Mega and Ambient look at `0x1C0000`, where the Bass&Beats keeps its own PRESET header: a donor factory reset
+  (DRUM + POWER under every donor, doc 20) would copy Bass&Beats' PPTN records into the donor's pattern slots
+  (inferred). Never run a donor's factory reset unsterilised.
+- The Bass&Beats PRESET body's size is not fixed in code. Its header is below every donor region; the body
+  overlaps Lofi-12 writes if longer than 256 KiB, Mega/Ambient if longer than 768 KiB, XFM/8bit if longer than
+  4.25 MiB. PNSD + PISD buffers are about 528 KiB, so a Lofi-12 overlap is likely (inferred).
+
+**Flash driver in the donors (read in 8bit 2.0.67; the driver code is identical in all five donors after masking
+addresses).** Offsets from `put_address` (8bit `0xC051E3B8`, XFM `0xC102E358`, Lofi `0xC1F28578`, Mega
+`0xC1FFBED8`, Ambient `0xC1680098`): erase worker +0x14, program worker +0x1A8, task loop +0x47C, program request
++0x6D0, erase request +0x7A8, read request +0x890, write_register +0x970. 8bit 3.0.76's `0xC0525B88` / `C0525C60`
+/ `C0525D48` are 2.0.67's `0xC051EA88` / `C051EB60` / `C051EC48`.
+- Requests post a mailbox message. Synchronous ones (id -1) poll a flag at driver+28 that the task clears;
+  asynchronous ones return at once, and the task later calls the listener (driver+16, vtable slot 3), which clears
+  the id bit in a flags word and resumes the engine paused for the save when it reaches 0.
+- Lofi-12, Mega and Ambient spin in `while (busy())` after an asynchronous save (Lofi `0xC1F27988`, Mega
+  `0xC1FEFB74`, Ambient `0xC16693E8`). So a stub of the request functions (the plan's first idea) would hang them;
+  `sterilise_liven.py` instead sends both workers down their own zero-length exit, and the task completes each job
+  as usual.
+- Start-up flash protection: function register bit 1 (0x48 read, 0x42 write) and status register
+  `(SR & 0xCF) | 0x0C` (WRSR), written through write_register only when they differ. Bass&Beats sets the same values
+  (`0xC1409E28`, `0xC1409F48`-`0xC1409F50`), so a donor on a Bass&Beats writes nothing there (inferred).
+- SPI1 (`0x01F0E000`) is built once per image, by the SPI open getter; no other flash command path was found.
+
+**P4 splash string.** `L.BNB` (`0xC14ACFA8`) has one code reference (`0xC13C2674`), passed to the show-text routine
+`0xC1404304` at the top of a start-up function: the power-on splash (inferred, by analogy with 8bit's `LVN.8`).
+
+### H.1 Cross-flash feasibility: flash paths and blank storage (2026-12-07)
+
+Two questions for a general host/donor tool that relocates a donor's flash addresses into a per-host window
+(erased at first boot) and serves reads outside it as erased flash.
+
+**Is `FlashMemoryDriver` the only path to the flash? Yes, in all six (read).**
+- SPI1's base `0x01F0E000` is built at one site per image (a getter); SPI0 and MMC/SD bases are never built.
+- The SPI open requests EDMA channels 18/19 (SPI1 RX/TX) and their callbacks (XFM `0xC103D1F0`-`0xC103D256`), so
+  bytes move by DMA, but command and address bytes come from the flash driver's command buffer.
+- The SPI1 device object has exactly three code references, all in one start-up routine: construct (then passed to
+  the flash driver constructor), clock rate (16 or 32 MHz), open (instance 1).
+
+| App | SPI1 object | References | Flash driver constructor (caller) |
+|---|---|---|---|
+| XFM 3.0.46 | `0xC0FDB894` | `0xC10555B0`, `0xC1055650`, `0xC1055838` | `0xC102E9B4` (`0xC10555F8`) |
+| 8bit 3.0.76 | `0xC04E45D4` | `0xC05535F0`, `0xC0553690`, `0xC0553878` | `0xC0525B14` (`0xC0553638`) |
+| Lofi-12 2.1.65 | `0xC1ED360C` | `0xC1F50C90`, `0xC1F50D30`, `0xC1F50F18` | `0xC1F28BD4` (`0xC1F50CD8`) |
+| Mega 1.1.37 | `0xC1FA4F30` | `0xC2023730`, `0xC20237D0`, `0xC20239B8` | `0xC1FFC534` (`0xC2023778`) |
+| Ambient 1.5.45 | `0xC162C894` | `0xC16A5DD0`, `0xC16A5E70`, `0xC16A6058` | `0xC16806F4` (`0xC16A5E18`) |
+| Bass&Beats 1.1.27 | `0xC137C994` | `0xC1409D30`, `0xC1409DD0`, `0xC1409FB8` | `0xC13DB068` (`0xC1409D78`) |
+
+- The driver task loop (XFM `0xC102E7D4`, Bass&Beats `0xC13DAEC4`) has four message kinds: 1 read, 2 erase,
+  3 program, 4 exit. Each worker calls `put_address` per chunk (Bass&Beats workers `0xC13DA9E0`, `0xC13DAB80`,
+  `0xC13DACEC`; `put_address` `0xC13DA9CC`). No chip erase or other addressless write. The only other flash commands
+  are the status/function register reads and writes (XFM `0xC102E20C`, write_register).
+- The erase worker (XFM `0xC102E36C`-`0xC102E4E8`) picks per step the largest erase that fits the alignment and the
+  remaining length: `0xD8` 64 KiB, `0x52` 32 KiB, `0x20` 4 KiB. A relocation window therefore needs 64 KiB-aligned
+  ends, and a guard must test the erased sector/block, not the requested address (Lofi-12 erases from `0x381040`).
+- Not excluded: code reaching the SPI object through the driver's fields from outside the driver (none seen); the
+  bootloader (in no file).
+- Bass&Beats request entry points: program `0xC13DB100`, erase `0xC13DB1E0`, read `0xC13DB2E0` (offsets from
+  `put_address` differ from the donors').
+
+**What the apps do with erased or foreign storage (read by a delegated pass; XFM `PREF` exit and the Lofi-12 boot
+write spot-checked).**
+- Boot shape (all six): one load-all routine issues asynchronous reads of whole regions into fixed RAM buffers
+  (one id bit each), the boot code spins until the flags word is 0, then parses from RAM. The completion callback
+  only invalidates the cache and clears the bit. XFM: boot `0xC102124C`, load-all `0xC102D340` (`0x640000` 4 KiB,
+  `0x641000` 32 × 4 KiB, `0x661000` 128 × 16 KiB); Bass&Beats load-all `0xC13C5200` (`0xFFF000`, `0xE57000`,
+  `0xA56000`, `0xE77000`, `0xE7F000`).
+- `PREF` (all six; XFM `0xC100DACC`): tag at +4, then count at +8 must be > 0 (signed, so `0xFFFFFFFF` is "none",
+  `0xC100DB50`); 8-byte entries (tag, value) are stored raw through setters, no clamp, no checksum, no version.
+  Mismatch → return (`0xC100DB48` → `0xC100EEE4`), start-up defaults kept.
+- Tagged records: a failed tag builds a default record in RAM and nothing is written. XFM `FMBC` (old `FMBK`
+  converted) voices, `LMTR` patterns; 8bit `L8WD`, `L8PM`, `LVSQ`; Lofi-12 / Mega / Ambient `LMTR` (Mega also
+  `FMBC`); Bass&Beats `LBBS` patterns, `WTBC`, `DKBC`. Slot accessors re-check the tag on first use.
+- **Lofi-12 and Mega write flash at boot** when their sample header is erased (any name byte ≥ 0x80 is invalid):
+  default names are written back, 64 bytes at `0x381000` / `0x6A1000` (Lofi-12 `0xC1F13134` → `0xC1F27C98`: erase
+  `0xC1F28D20`, program `0xC1F28C48`, synchronous), then the descriptors are reset or clamped (lengths ≤ 48000 /
+  ≤ 96000) and the 6144-byte block rewritten (Lofi-12 `0xC1F278D4`, then a busy spin at `0xC1F27988`; Mega
+  `0xC1FE7410` / `0xC1FE7434`).
+- Sample flash and RAM addresses are computed from the slot index, never from stored fields (Lofi-12, Ambient).
+- **Foreign data is not safe.** Tags are shared: `PREF` (all six), `LMTR` (XFM, Lofi-12, Mega, Ambient), `FMBC`
+  (XFM, Mega); after the tag passes, counts and sub-record lengths are trusted.
+- **Bass&Beats as donor:** the start-up PNSD/PISD loader's return is ignored (`0xC13EF238`), so without a `pmtd` at
+  its `0x1C0000` it parses heap buffers the loader never filled (`0xC13EF29C`, `0xC13EF350`).
+- Verdict: an erased window boots XFM, 8bit, Ambient and Bass&Beats on defaults with no write; Lofi-12 and Mega
+  boot after writing their sample header into their own (relocated) region. With writes refused, the guard must
+  still complete the job (as `sterilise_liven.py` does), or the busy spin hangs; the repair then repeats in RAM on
+  each boot. Reads outside the window must return erased flash, never host data.
+- Not determined: Ambient's boot use of `0x481000` (getter `0xC16A33C4`) and the sample table at `0x682008`;
+  callees of 8bit `0xC04F3B84`; Bass&Beats' `0xA56000` name table; whether name rendering copes with `0xFF` bytes.
+- 8bit 2.0.67 (the 8bit donor release, since 3.0.76 bundles a PRESET image) was disassembled for this check
+  (`work/other/liven/LIVEN_8SYSTEM_2_0_67.dis`, `.fm.json`): same driver layout as 3.0.76 (`put_address`
+  `0xC051E3B8`, constructor `0xC051EA14` called from `0xC0548618`), SPI1 object `0xC04E3354` with three start-up
+  references (`0xC05485D0`, `0xC0548670`, `0xC0548858`), SPI1 base built once (`0xC0555834`). 3.0.76 has one more
+  driver entry (`0xC0525F80`, called from `0xC04EF0B4`, `0xC04F0048`) that 2.0.67 lacks; not read.
+
+### H.2 Full-backup coverage and host/donor pairs (2026-12-07, read)
+
+Each app's export of its "whole store" backup kind reads one contiguous flash range: a fixed base, and a length
+from the kind-length function (a jump table; the constant is set in the branch delay slots). Other kinds have
+computed lengths (single-item exports) and were not followed.
+
+| App | Export read (kind) | Kind-length function | Range | Size |
+|---|---|---|---|---|
+| 8bit 2.0.67 | `0xC0521348` (4) | `0xC05395C0` (table `0xC0571D74`) | `0x640000`-`0x771000` | `0x131000` |
+| XFM 3.0.46 | `0xC1035C68` (3) | `0xC1046970` (table `0xC10D0DAC`) | `0x640000`-`0x861000` | `0x221000` |
+| Bass&Beats 1.1.27 | `0xC13E3494` (6) | `0xC13F8BEC` (table `0xC14AFC10`) | `0xA56000`-`0x1000000` | `0x5AA000` |
+| Lofi-12 2.1.65 | `0xC1F2DDCC` (1; base built by `set` bit 21) | `0xC1F3EC74` (table `0xC1FA4AA0`) | `0x200000`-`0x1000000` | `0xE00000` |
+| Mega 1.1.37 | `0xC2001EAC` (3) | `0xC200BB74` (table `0xC2052D7C`) | `0x280000`-`0x1000000` | `0xD80000` |
+| Ambient 1.5.45 | `0xC167BF00` (kind from `0xC167BA00`) | `0xC1697AE8` (table `0xC173E368`, kinds 1-6) | `0x280000`-`0x1000000` (kind 6) | `0xD80000` |
+
+- Ambient's base follows BackupHandler +24 (1 → `0x481000`, 2 → `0x682000`, else `0x280000`); lengths are kind 1
+  `0x201000`, kind 3 `0x97E000`, kind 6 `0xD80000`, kind 5 computed, kinds 2 and 4 zero. Kind 3 is the NOISE
+  sample area `0x682000`-`0x1000000`: Sonicware's published NOISE backup is kind 3, `0x97E000` bytes, plain CRC-32
+  (H.3). Pairing kind 1 with `0x280000` (settings + patterns, to `0x481000`) is inferred from the size.
+- In every app the full-backup range equals the app's storage footprint in C.6.1 (base to highest address used),
+  so one number serves as both what a host can restore and what a donor needs. Everything below the base
+  (system image, bootloader, PRESET slot and body) is restored by no backup.
+
+**Pairs.** A donor can save on a host when its footprint, rounded up to 64 KiB, fits in the host's restorable
+range trimmed to 64 KiB boundaries, with the translation a multiple of 64 KiB (so erase blocks map to erase
+blocks). Capacities: 8bit `0x130000`, XFM `0x220000`, Bass&Beats `0x5A0000` (from `0xA60000`), Lofi-12
+`0xE00000`, Mega and Ambient `0xD80000`. Donor needs: 8bit `0x140000`, XFM `0x230000`, Bass&Beats `0x5B0000`,
+Lofi-12 `0xE00000`, Mega and Ambient `0xD80000`.
+
+| Host ↓ / donor → | 8bit | XFM | Bass&Beats | Lofi-12 | Mega | Ambient |
+|---|---|---|---|---|---|---|
+| 8bit | - | read-only | read-only | read-only | read-only | read-only |
+| XFM | writable | - | read-only | read-only | read-only | read-only |
+| Bass&Beats | writable | writable | - | read-only | read-only | read-only |
+| Lofi-12 | writable | writable | writable* | - | writable | writable |
+| Mega | writable | writable | writable* | read-only | - | writable |
+| Ambient | writable | writable | writable* | read-only | writable | - |
+
+\* Bass&Beats as donor also needs its start-up PRESET load fixed (H.1): its `0x1C0000` lies outside its footprint,
+so under the guard it reads as erased.
+
+- **The window holds host data until something erases it.** Since tags are shared (H.1), the donor must not see
+  it: the patch has to serve the window as erased until the window has been erased once (for example a marker
+  sector checked at start-up, and an erase of the whole window before the first write). Erasing 13-14 MiB in
+  64 KiB blocks is a few hundred block erases; the time was not measured.
+- Read-only pairs still boot: reads are served as erased and writes complete without touching flash.
+
+### H.2.1 Code space for a relocation patch (2026-12-07, read)
+
+On a foreign host the *host's* bootloader loads the donor image, and no Liven bootloader is in any file; only a
+Bass&Beats is at hand to test one. A patch that appends a section (as `patch_builder.py` does on the SmplTrek) or
+grows one therefore depends on how every host's bootloader treats an extra section. A patch that changes bytes
+inside the existing sections needs nothing beyond what any cross-flash already needs.
+- **No dead code.** Splitting each `.text` at its padding gaps and taking every direct branch/call/`addkpc`
+  target, every `mvk`/`mvkh` constant and every aligned word of every loaded section as a reference leaves no
+  unreferenced block in XFM, 8bit 2.0.67, Lofi-12 or Mega, and one 64-byte block in Ambient (`0xC16BDCE0`) and
+  Bass&Beats (`0xC1424880`).
+- **Padding is fragmented:** XFM has 14,816 bytes of inter-function padding in 785 holes of at most 32 bytes.
+- **Candidate: the donor's PRESET restore routine.** It is reached only from factory reset (one caller each) and
+  is the routine that must not run on a foreign host anyway (H). Keeping an immediate return at its entry frees
+  its body:
+
+| Donor | Routine | Usable (to the next function's entry) | Caller |
+|---|---|---|---|
+| XFM 3.0.46 | `0xC102D9CC` | 1800 bytes (to `0xC102E0D4`) | `0xC1070B88` |
+| 8bit 2.0.67 | `0xC051AE6C` | 1812 bytes (to `0xC051B580`) | `0xC0560668` |
+| Lofi-12 2.1.65 | `0xC1F27EA0` | 1108 bytes (to `0xC1F282F4`) | `0xC1F65308` |
+| Mega 1.1.37 | `0xC1FF0160` | 1780 bytes (to `0xC1FF0854`) | `0xC203AFE8` |
+| Ambient 1.5.45 | `0xC166A14C` | 692 bytes (to `0xC166A400`) | `0xC16B9D48` |
+| Bass&Beats 1.1.27 | `0xC13C61F4` | 1532 bytes (to `0xC13C67F0`) | `0xC1420368` |
+
+- **Where to hook: the three request functions, not `put_address`.** `put_address` runs per chunk inside a
+  worker and cannot make it skip. Every worker instead exits cleanly on a zero length (XFM erase `0xC102E36C` →
+  `0xC102E374`, program `0xC102E504` → `0xC102E518`, read `0xC102E688` → `0xC102E698`), the exit
+  `sterilise_liven.py` already uses, after which the task completes the job and calls the listener as usual. So a
+  shared routine entered from the program, erase and read requests can translate the offset into the window, and
+  for an access outside the window (or before the window has been erased once) fill a read buffer with `0xFF`
+  and pass length 0. Asynchronous callers then see an ordinary completion, so the busy spins (H) still end.
+- Not settled: the routine's size (not written; a translate, a range test, a fill and the marker test are
+  probably well under Ambient's 692 bytes); the restore routine's return value on the "no image" path, which the
+  stub must reproduce; whether the request functions' first execute packets can host the branch without moving
+  live instructions.
+
+### H.3 Sonicware's content files and web tools (2026-12-07)
+
+Read from the downloads in `firmware/other/downloads/` (gitignored; Sonicware's own files, not redistributed).
+All use the backup protocol (category `0x60`: begin kind + length, 210-byte data chunks, end CRC) with the
+product's device byte. Every file's framing and length check out (`dlscan.py`, session scratch).
+
+| Download | Files | Device, kind | Record | CRC seed |
+|---|---|---|---|---|
+| 8bit v3 preset drum sounds | 29 | 2, kind 1 | `L8PM`, 0xAC bytes (sub-record `PTNM`) | kind constant `0xA9D34B2B` |
+| XFM analog waveform pack | 50 | 3, kind 4 | `FMTC`, 0xBC/0xC0 bytes (sub-record `FMNM`) | 0 (plain CRC-32) |
+| Bass&Beats preset wavetables | 64 | 4, kind 7 | `WSQT`, 0x10008 bytes | 0 |
+| Lofi-12 preset samples / drum kits | 80 / 8 | 7, kind 2 | 48-byte descriptor + 96000 bytes | 0 |
+| Mega PCM preset samples | 64 | 11, kind 5 | 48-byte descriptor + 96000 bytes | 0 |
+
+- **Ambient NOISE backup** (Sonicware's download, `ambient0-noise-backup/Noise_backup.syx`; a whole NOISE-area
+  backup, presumably exported from a unit by Sonicware): device 13, kind 3, length `0x97E000`, 47,397 data
+  messages, CRC-32 with seed 0, so this backup kind carries no kind constant. The file starts with the
+  unterminated tail of an earlier message (`F0 ... 60 02 7F 7F 7F`) running straight into the begin message, so
+  Sonicware's published file carries a capture artefact; a parser must resynchronise on `F0` (whether the unit's
+  import tolerates it was not read). Layout of `0x682000`:
+  - `+0x000`: 16-byte entries, name (4 characters, padded to 8), u32 `0x7D000` (512000, the slot size), u32
+    `0xFA00` or 0; nine entries (eight blank names, one named `N1.09`).
+  - `+0x090`-`+0x7FF`: the rest of the 2 KiB block holds what look like RAM leftovers (`0xC16x`/`0xC17x`
+    pointers, a second copy of the table at `+0x580`, `0x682000` itself at `+0x7A4`): the header is written from
+    a RAM buffer larger than the table (inferred).
+  - `+0x2000`: 16 slots of 512000 bytes with data, the rest erased (data ends at `+0x7D2000`).
+- The two converter pages (Bass&Beats wavetable, Ambient NOISE sample) build files the same way and end with
+  `calcCRC32(data, 0)`: content imports use a plain CRC-32; backups (and 8bit kind 1) start from the kind
+  constant's CRC. Bass&Beats wavetable = kind 7, 128 frames × 512 samples log-compressed to 8 bits (64 KiB);
+  Ambient NOISE = kind 2, device 13, resampled to 32 kHz stereo, name 4 characters in `X.X.X.X` form.
+- Descriptor fields match the validators in H.1: +8 is 48000 (`0xBB80`) in Lofi-12 files and 96000 (`0x17700`) in
+  Mega files, +12 is 1 or 2.
+- The Ambient pattern-transfer page holds no pattern data: it fetches 64 `.syx` files from sonicware.co.jp
+  (`/DL/LIVEN_Ambient/Sounds/Preset_Patterns_1_5/BANK1-4/`) and sends them one message at a time with a
+  user-selectable gap, 100 ms by default.
+- 64 Bass&Beats preset wavetables of 64 KiB is 4 MiB; if the PRESET image's `PWTD` partition holds them, its body
+  runs from `0x1C0000` past `0x5C0000` (inferred, not read).
+- For the cross-flash tool: on a writable pair, a donor's factory content can be loaded through the donor's own
+  import from these files, so the tool needs to ship no Sonicware content. Covered: 8bit drum sounds, Bass&Beats
+  wavetables, Mega samples, Ambient patterns (from the page's URLs) and Ambient's NOISE area (the NOISE backup, a
+  whole-area restore); Lofi-12's packs exist but Lofi-12 is read-only on every host (H.2). Not covered: XFM
+  factory voices (the pack is extra content), patterns of every product except Ambient.
+
 ## Open
 
 - How pots and battery voltage are converted (C.3): no ADC peripheral or SPI chip select found.

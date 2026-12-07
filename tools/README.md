@@ -20,10 +20,35 @@
   bank and anything exported from it local (Sonicware content).
   Tests: `python3 -B -m unittest discover -s tools -p "test_cydrums*.py"` (17, about 20 s); firmware check in the
   emulator: `python3 -B emulator/tests/stock_cydrums_wavetables.py --stock`, then without `--stock`.
+- Liven palette-swap Phase 0 tools (2026-12-07; plan in `~/smpltrek-debug/liven-palette-swap-plan.md`, not in the
+  repository). All offline; nothing here sends MIDI.
+  - `palette_swap.py --to liven8bit|livenxfm|livenlofi12|livenbnb|livenmega|livenambient`: takes an official Liven
+    `.syx`, writes a `.syx` with the family word, both CRCs and the device byte of every message changed, and checks
+    message by message that nothing else differs. Refuses crossings between Liven and the SmplTrek family, and
+    content-bundled files (8bit 3.0.76, Ambient). Bass&Beats, Mega and Ambient seeds are single-release fits: as
+    source or target they need `--provisional`. The Liven devices are kept out of `DEVICES`, so the web version is
+    unchanged.
+  - `liven_probes.py build all OUTDIR`: the Bass&Beats probe files P1-P6 and the hang image H1, each with a recipe
+    JSON (source hash, every changed container offset, device byte, output hash); `check RECIPE` replays it. P5 is
+    named `..._DO_NOT_EXECUTE`. Tests: `test_liven_probes.py`.
+  - `liven_backup.py check|extract|diff`: Bass&Beats EXPT captures (category 0x60, kind 6, 0x5AA000 bytes = 7,070,513
+    framed). End CRC = zlib CRC-32 of the data seeded with the CRC of the kind-6 constant `0x6BF095E0` (read at
+    `0xC13F87CC`); that convention is the 8bit receiver's and is unconfirmed until a real capture passes. `diff`
+    compares by 4 KiB sector and names the doc 15 C.6.1 region; the backup is flash `0xA56000`-`0x1000000` (read:
+    the export reads `0x5AA000` bytes from `0xA56000` at `0xC13E3474`). `--product ambient-noise`: Ambient NOISE
+    backups (device 13, kind 3, `0x97E000` bytes from `0x682000`, plain CRC-32). Parsing resynchronises on `F0`
+    and reports skipped bytes (Sonicware's published NOISE backup starts with an unterminated message tail). Tests:
+    `test_liven_backup.py` (synthetic; plus that file when it is in `firmware/other/downloads/`).
+  - `patches/sterilise_liven.py build xfm|8bit|lofi12|mega OUTDIR` and `check DONOR FILE --decode`: the donor with
+    its two flash-driver workers sent down their own zero-length exit (no erase or program reaches SPI; jobs still
+    complete), sealed for the Bass&Beats. Why the workers and not the request functions: `../docs/15-liven.md`
+    section H. Ambient is refused (content-bundled). Tests: `patches/test_sterilise_liven.py`.
+  - `pitch_check.py REC.wav`: fundamental of a recorded A4 and whether it means a 2:3 clock difference. Tests:
+    `test_pitch_check.py` (synthetic).
 - `sonicware_integrity.py` — descriptor-based modern-container parser and recovered
   IEEE CRC-32 verifier. Validated across all eight SmplTrek and three Lofi-12 XT
   releases here. Example:
-  `python3 -B tools/sonicware_integrity.py verify --profile smpltrek firmware/smpltrek/*.zip` (profiles: `smpltrek`, `lofi12`, `cydrums`, `elz1play`, `liven8bit`, `livenlofi12`, `livenxfm`; `.syx` inputs are unwrapped first, see below; `elz1` verifies the original ELZ_1's legacy layout, 22 fields in its seven releases, and cannot reseal)
+  `python3 -B tools/sonicware_integrity.py verify --profile smpltrek firmware/smpltrek/*.zip` (profiles: `smpltrek`, `lofi12`, `cydrums`, `elz1play`, `liven8bit`, `livenlofi12`, `livenxfm`, and with `--provisional` the single-release fits `livenbnb`, `livenmega`, `livenambient`; `.syx` inputs are unwrapped first, see below; `elz1` verifies the original ELZ_1's legacy layout, 22 fields in its seven releases, and cannot reseal)
   from the repository root. `derive` independently fits per-image seeds;
   `reseal --profile smpltrek INPUT.bin OUTPUT.bin` repairs CRCs into a new local
   file (children before parent), with no device access. Resealed files are
@@ -80,6 +105,6 @@ container as the SD-card updates, packed into SysEx messages
 seven per group behind one byte holding their top bits (bit 6 for the first byte). The device byte equals
 the container's family word (XFM 3, Bass&Beats 4, Lofi-12 7, Mega Synthesis 11, Ambient Ø 13; 8bit warps 2). `sonicware_integrity.py` unwraps `.syx` inputs
 (`unwrap_sysex`) and checks that the declared length matches, so `verify`, `derive`, `reseal` and the
-corpus tests take them directly. `reseal` writes the resealed bare `cmtd` container; it does not re-pack
-it as SysEx. Whether the Liven bootloader checks more than this is unknown: it ships
+corpus tests take them directly. `reseal` writes the resealed bare `cmtd` container; `wrap_sysex(container, device)` re-packs one (it
+reproduces all ten official files byte for byte). Whether the Liven bootloader checks more than this is unknown: it ships
 in no file, and nothing here sends SysEx to any device.

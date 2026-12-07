@@ -165,5 +165,89 @@ class Conversion(unittest.TestCase):
             self.assertIn("already exists", again.stderr)
 
 
+LIVEN_DIR = ROOT / "firmware/other"
+XFM_SYX = LIVEN_DIR / "LIVEN_XFM_SYSTEM_3_0_46.syx"
+L8_SYX = LIVEN_DIR / "LIVEN_8SYSTEM_2_0_67.syx"
+BNB_SYX = LIVEN_DIR / "LIVEN_BnB_SYSTEM_1_1_27.syx"
+liven = unittest.skipUnless(XFM_SYX.exists() and L8_SYX.exists() and BNB_SYX.exists(),
+                            "Liven .syx files (firmware/other/) not present")
+
+
+class Liven(unittest.TestCase):
+    """Liven targets (plan T3): .syx out, family word + two CRCs + every device byte, nothing else."""
+
+    def load(self, path, provisional=False):
+        raw = path.read_bytes()
+        data = ps.read_firmware(path)
+        info = ps.parse_system_update(data)
+        return raw, data, info, ps.identify(data, info, provisional)
+
+    @liven
+    def test_xfm_to_bnb_changes_only_header_and_device_bytes(self):
+        raw, data, info, source = self.load(XFM_SYX)
+        self.assertEqual(source, "livenxfm")
+        syx, new, changed = ps.convert_syx(raw, data, info, "livenbnb")
+        self.assertEqual(len(changed), 9)
+        self.assertEqual(len(syx), len(raw))
+        self.assertEqual(integrity.unwrap_sysex(syx), new)
+        self.assertTrue(all(a == b for _, a, b in integrity.verify(new, "livenbnb", provisional=True)))
+        old_m, new_m = raw.split(b"\xf7"), syx.split(b"\xf7")
+        self.assertTrue(all(m[6] == 4 for m in new_m[:-1]))
+        for index, (a, b) in enumerate(zip(old_m, new_m)):
+            diffs = {i for i in range(len(a)) if a[i] != b[i]}
+            if index == 1:
+                self.assertIn(6, diffs)
+                self.assertTrue(diffs <= {6} | set(range(9, 9 + 8 * 9)), diffs)   # header groups only
+            elif index < len(old_m) - 1:
+                self.assertEqual(diffs, {6}, index)
+
+    @liven
+    def test_validated_pair_round_trips(self):
+        """8bit 2.0.67 -> XFM -> 8bit gives the official file back exactly."""
+        raw, data, info, _ = self.load(L8_SYX)
+        syx, new, _ = ps.convert_syx(raw, data, info, "livenxfm")
+        self.assertTrue(all(a == b for _, a, b in integrity.verify(new, "livenxfm")))
+        self.assertEqual(ps.sniff_payload(new, info, liven=True), "liven8bit")   # reads as converted
+        back, _, _ = ps.convert_syx(syx, new, info, "liven8bit")
+        self.assertEqual(back, raw)
+
+    @liven
+    def test_provisional_source_needs_flag(self):
+        with self.assertRaises(ps.Refused):
+            self.load(BNB_SYX)
+        self.assertEqual(self.load(BNB_SYX, provisional=True)[3], "livenbnb")
+
+    @liven
+    def test_cli_gates(self):
+        import tempfile
+
+        def run(*args):
+            return subprocess.run([sys.executable, "-B", str(ROOT / "tools/palette_swap.py"), *map(str, args),
+                                   "--yes"], capture_output=True, text=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "p6.syx"
+            refused = run(XFM_SYX, "--to", "livenbnb", "-o", out)
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("--provisional", refused.stderr)
+            self.assertFalse(out.exists())
+            done = run(XFM_SYX, "--to", "livenbnb", "--provisional", "-o", out)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(integrity.sysex_device(out.read_bytes()), 4)
+            for target in ("smpltrek", "lofi12"):
+                cross = run(XFM_SYX, "--to", target, "-o", Path(tmp) / "x.bin")
+                self.assertEqual(cross.returncode, 1)
+                self.assertIn("different boards", cross.stderr)
+        if LOFI_ZIP.exists():
+            cross = run(LOFI_ZIP, "--to", "livenxfm")
+            self.assertEqual(cross.returncode, 1)
+            self.assertIn("different boards", cross.stderr)
+
+    @liven
+    def test_content_bundled_liven_refused(self):
+        for name in ("LIVEN_8SYSTEM_3_0_76.syx", "LIVEN_AMBIENT_1_5_45.syx"):
+            with self.subTest(name=name), self.assertRaises(ps.Refused):
+                ps.parse_system_update(ps.read_firmware(LIVEN_DIR / name))
+
+
 if __name__ == "__main__":
     unittest.main()
