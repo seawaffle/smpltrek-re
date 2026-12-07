@@ -1788,8 +1788,12 @@ class Board(unittest.TestCase):
             costs = dict(l1d_load_miss=10, l1d_store_miss=0, l2_load_miss=200, l2_store_miss=150, l2_writeback=50)
             self.assertEqual(cache_report.estimate(inside, costs), 200)   # one load that missed both: charged once
             self.assertEqual(cache_report.estimate(inside), 138)          # at the costs measured on a unit
+            # The fitted costs add 0.5 a store and 5.5 a store that missed L1D and hit L2: the handler made none.
+            self.assertEqual(cache_report.estimate(inside, cache_report.FITTED_COSTS), 138 + 0.5 * inside["stores"])
             report = cache_report.text(stats, table, interrupt=4, costs=costs)
             self.assertIn("in CPU interrupt 4", report); self.assertIn("handler", report); self.assertNotIn("main", report)
+            cpu.cache_model()                                     # again while on: empty counts, as documented
+            self.assertEqual(cpu.cache_model_stats()["rows"], [])
 
     def test_on_chip_memory_taken_by_a_cache_is_not_ram(self):
         # SPRUFK5A: a cache takes its memory from the top down. L1D is 32 KiB at 0x00F00000 and 0x11F00000, L2
@@ -1925,6 +1929,42 @@ class Board(unittest.TestCase):
         self.assertEqual(asleep[3]["sleeps"], 10)
         self.assertEqual(asleep[1], awake[1] + 667 - asleep[3]["cycles"])  # TSCL fell behind by the time slept
         self.assertGreater(asleep[3]["cycles"], 0.95 * awake[1])
+
+    def test_call_timer_times_a_function_without_the_interrupts_taken_inside_it(self):
+        # A loop calls a function at 0x1100 that counts A1 down from 3000; TIMER64P0's interrupt (about every 15,500
+        # cycles) runs a handler that counts A2 down from 300, so most calls are interrupted once. The cycles at a
+        # deeper interrupt nesting than the call's own are left out, so every call measures the same.
+        from call_timer import CallTimer
+        program = {0x1000: "mvk .S2 4112,b3", 0x1004: "b .S1 00001100", 0x1008: "nop 5", 0x100c: "nop",
+                   0x1010: "b .S1 00001000", 0x1014: "nop 5",
+                   0x1100: "mvk .S1 3000,a1", 0x1104: "sub .L1 a1,1,a1", 0x1108: "[a1] b .S1 00001104", 0x110c: "nop 5",
+                   0x1110: "b .S2 b3", 0x1114: "nop 5",
+                   0x2080: "b .S1 00002400", 0x2084: "nop 5",
+                   0x2400: "mvk .S1 300,a2", 0x2404: "sub .L1 a2,1,a2", 0x2408: "[a2] b .S1 00002404", 0x240c: "nop 5",
+                   0x2410: "b .S2 irp", 0x2414: "nop 5"}
+        results = {}
+        for interrupts in (False, True):
+            with self.machine() as cpu:
+                cpu.map(0x2000, 4096, 7)
+                for address, text in program.items():
+                    cpu.install(address, address + 4, False, address & ~31, 32, (Instruction * 1)(instruction(address, text)))
+                cpu.set_register("istp", 0x2000); cpu.set_register("ier", 0x13 if interrupts else 0); cpu.set_register("csr", 0x101)
+                self.put(cpu, 0x01800104, 4)              # TIMER64P0's low half -> CPU interrupt 4
+                self.put(cpu, 0x01c20018, 1000); self.put(cpu, 0x01c20024, 5); self.put(cpu, 0x01c20020, 0x80)
+                timer = CallTimer(cpu, {0x1100: "count"}, root=0x1100)
+                timer.run(blocks=20, budget=10_000_000)
+                results[interrupts] = (timer.summary(), cpu.interrupt_depth(), cpu.cycles())
+        quiet, busy = results[False][0], results[True][0]
+        self.assertEqual(quiet["blocks"], 20); self.assertEqual(busy["blocks"], 20)
+        each = quiet["functions"]["count"]["inclusive"]
+        self.assertEqual(each["min"], each["max"])
+        self.assertEqual(busy["functions"]["count"]["inclusive"], each)
+        self.assertEqual(quiet["preempted"]["max"], 0)
+        self.assertGreater(busy["preempted"]["mean"], 1000)   # the handler's count-down, entry and return
+        self.assertEqual(busy["depths"], [0])
+        depth, cycles = results[True][1], results[True][2]
+        self.assertEqual(sum(depth["cycles"]), cycles)
+        self.assertGreater(depth["cycles"][1], 0)
 
     def uart_dma_receive(self, cpu, base, half):
         """EDMA3_0 channel 12 (UART1 receive, SPRS590G Table 6-12) reading RBR a byte an event into two halves of a

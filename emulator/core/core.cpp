@@ -345,6 +345,11 @@ public:
     // depth is capped and the oldest dropped.
     std::vector<uint8_t> interrupts_open;
     uint32_t interrupt_context() const { return interrupts_open.empty() ? 0 : interrupts_open.front(); }
+    // Cycles spent at each depth of interrupts_open (the last entry for 7 or more), up to depth_mark; for timing a
+    // function without the interrupts that preempt it.
+    std::array<uint64_t, 8> depth_cycles{};
+    uint64_t depth_mark = 0;
+    void depth_account() { depth_cycles[std::min<size_t>(interrupts_open.size(), 7)] += cycles - depth_mark; depth_mark = cycles; }
     bool cache_blocks = false; // blocks_enabled as it was before the cache model turned compiled blocks off
     Recurrence recur;
     std::unordered_map<uint32_t, Block> blocks;
@@ -801,7 +806,7 @@ public:
         loop = Loop{}; loop_active = false; draining.clear(); reload_pending = reload_landed = false;
         loop_resume = false;
         guest_profile = GuestProfile{};
-        tsc_running = false; tsc_start = 0; gated_cycles = gated_sleeps = 0; interrupts_open.clear();
+        tsc_running = false; tsc_start = 0; gated_cycles = gated_sleeps = 0; depth_account(); interrupts_open.clear();
         pc = entry; cycles = packets = 0; idle = 0; status = C6_BUDGET; error.clear(); fault_address = 0; held[0] = held[1] = 0;
         return_address = sentinel; stop_on_return = stop;
         if (stop) regs[35] = sentinel; // B3, as a caller returning from a function.
@@ -2585,7 +2590,7 @@ public:
         if (!branches.empty() && branches.front().due <= cycles) {
             landed = recur.active;
             if (branches.front().restore) {
-                if (branches.front().restore == 1 && !interrupts_open.empty()) interrupts_open.pop_back();
+                if (branches.front().restore == 1 && !interrupts_open.empty()) { depth_account(); interrupts_open.pop_back(); }
                 regs[72] = regs[branches.front().restore == 1 ? 81 : 82] & 0x7fffu; // IB and NTSR.HWE are not TSR's to keep
                 regs[64] = (regs[64] & ~1u) | (regs[72] & 1);
                 if (branches.front().restore == 2) regs[65] |= 2;
@@ -2790,6 +2795,7 @@ public:
     bool enter_interrupt() {
         if (!interruptible()) return false;
         unsigned number = std::countr_zero(regs[65] & regs[66] & 0xfff0);
+        depth_account();
         if (interrupts_open.size() >= 32) interrupts_open.erase(interrupts_open.begin());
         interrupts_open.push_back(uint8_t(number));
         ungate();
@@ -3580,11 +3586,13 @@ int c6_micro(void *handle, uint32_t enabled) {
 int c6_cache_model(void *handle, uint32_t enabled) {
     auto m = static_cast<Machine *>(handle);
     return guarded(m, [&] {
-        if (enabled && !m->data_cache.enabled) {
-            // Compiled blocks reach RAM without the interpreter's load and store paths: off while the model runs.
-            m->cache_blocks = m->blocks_enabled; m->blocks_enabled = false; m->loop_native = nullptr;
-            m->cache_configure(); m->data_cache.clear();
-        } else if (!enabled && m->data_cache.enabled) m->blocks_enabled = m->cache_blocks;
+        if (enabled) {
+            if (!m->data_cache.enabled) {
+                // Compiled blocks reach RAM without the interpreter's load and store paths: off while the model runs.
+                m->cache_blocks = m->blocks_enabled; m->blocks_enabled = false; m->loop_native = nullptr;
+            }
+            m->cache_configure(); m->data_cache.clear();   // every call starts afresh, also when it is already on
+        } else if (m->data_cache.enabled) m->blocks_enabled = m->cache_blocks;
         m->data_cache.enabled = enabled != 0;
     });
 }
@@ -3683,6 +3691,14 @@ int c6_megamodule_sleep(void *handle, uint64_t *fields) {
     return guarded(m, [&] {
         fields[0] = m->gated; fields[1] = m->gated_sleeps;
         fields[2] = m->gated_cycles + (m->gated ? m->cycles - m->gate_start : 0);
+    });
+}
+int c6_interrupt_depth(void *handle, uint64_t *fields) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] {
+        m->depth_account();
+        fields[0] = m->interrupts_open.size();
+        for (size_t i = 0; i < m->depth_cycles.size(); i++) fields[1 + i] = m->depth_cycles[i];
     });
 }
 uint64_t c6_exception_count(void *handle, uint32_t blocked) {

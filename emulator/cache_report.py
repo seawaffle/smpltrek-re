@@ -60,21 +60,36 @@ def totals(rows, interrupt=None):
 #   a load that misses L1D, served by L2     18.0        -> 13 more
 #   a load that misses L2, served by DDR    143.1        -> 138 more
 #   the same, replacing a written L2 line   200.8        -> a writeback is 58 more
-#   stores, one a line, missing both        187.1 each, sustained: an allocation in L2 and, in the steady state,
-#                                                        a written line replaced -> 129 for the store's own miss
-# Not measured: a store that misses L1D and hits L2. The write buffer takes it, so it is charged nothing here.
+#   stores, one a line, missing both        187.1 each over 1 MiB -> 129 for the store's own miss, taking every
+#                                                        store as replacing a written line
+# Unit session 20 (2026-12-07, Enaga's tests/apps/memcost, pointer chases, the least of 7 runs, interrupts on):
+#   a load that hits L1D 5.1; a load that misses L2 152.5 (147 more); with a written line replaced 210.3 (58 more,
+#   as before); a store to a line in neither cache 160.9 a store, in a run that found L2 holding only clean lines.
+#   Read again, session 17's store run replaced written lines on 6,144 of its 8,192 stores (the first 2,048
+#   replaced clean ones), so its own miss is about 144 (187.1 less 3/4 of 58). The isolated tests put an L2 store miss at 140 to 160;
+#   129 is kept because Enaga's rings app (8 L2 store misses a frame among other work) matches the unit with it.
+# Not measured: a store that misses L1D and hits L2. UNIT_COSTS charges it nothing.
 UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=0, l2_load_miss=138, l2_store_miss=129, l2_writeback=58)
 ASSUMED_COSTS = UNIT_COSTS   # the name before the costs were measured
+# Fitted, not measured: the unit's costs plus 5.5 cycles a store that misses L1D and hits L2 and 0.5 a store of
+# any kind, the least-squares fit of what UNIT_COSTS leaves unexplained in Enaga's CAPACITY workload at seven sizes
+# (unit session 20 against this emulator: residual 24,000 to 48,000 cycles a block; with these costs every size is
+# within 1.3% of the unit). Checked on what the fit did not use: CAPACITY's reverb (its send part, 6,238 here,
+# 18,451 on the unit) comes to 17,456 with these costs and 9,654 with UNIT_COSTS; the rings app's two layouts
+# come to 35.9% and 3.9% of the CPU against the unit's 36.2% and 2.8%.
+FITTED_COSTS = dict(UNIT_COSTS, l1d_store_miss=5.5, store=0.5)
 
 
 def estimate(counts, costs=UNIT_COSTS):
     """Cycles the misses in `counts` (a row, a function's counts or totals()) would add on the chip, at `costs` a
     miss. The emulator charges none of it: add this to a load it reports to estimate the unit's. An L2 miss is
-    also an L1D miss in the counts, and is charged only as the L2 miss."""
+    also an L1D miss in the counts, and is charged only as the L2 miss. An optional `store` cost is charged for
+    every store (FITTED_COSTS has one)."""
     l2_loads, l2_stores = counts["l2_load_misses"], counts["l2_store_misses"]
     return ((counts["l1d_load_misses"] - l2_loads) * costs["l1d_load_miss"] +
             (counts["l1d_store_misses"] - l2_stores) * costs["l1d_store_miss"] +
-            l2_loads * costs["l2_load_miss"] + l2_stores * costs["l2_store_miss"] + counts["l2_writebacks"] * costs["l2_writeback"])
+            l2_loads * costs["l2_load_miss"] + l2_stores * costs["l2_store_miss"] + counts["l2_writebacks"] * costs["l2_writeback"] +
+            counts["stores"] * costs.get("store", 0))
 
 
 def text(stats, table, per=1.0, unit="", top=25, interrupt=None, costs=None):
