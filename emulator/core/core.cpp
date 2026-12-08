@@ -3618,10 +3618,10 @@ int c6_cache_model_stats(void *handle, uint32_t *pcs, uint32_t *interrupts, uint
         for (const auto &[key, row] : result) {
             if (index == capacity) break;
             pcs[index] = uint32_t(key); interrupts[index] = uint32_t(key >> 32);
-            const uint64_t values[12] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
+            const uint64_t values[13] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
                                          row.l2_store_misses, row.l2_writebacks, row.uncached, row.write_buffer_stalls,
-                                         row.l1p_misses, row.l1p_branch_misses, row.l1p_l2_misses};
-            std::copy(values, values + 12, rows + size_t(index) * 12);
+                                         row.l1p_misses, row.l1p_branch_misses, row.l1p_l2_misses, row.l1p_l2_branch_misses};
+            std::copy(values, values + 13, rows + size_t(index) * 13);
             index++;
         }
     });

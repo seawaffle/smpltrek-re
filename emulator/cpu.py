@@ -478,7 +478,8 @@ class CPU:
         return dict(depth=fields[0], cycles=list(fields[1:]))
 
     CACHE_COUNTS = ("loads", "stores", "l1d_load_misses", "l1d_store_misses", "l2_load_misses", "l2_store_misses",
-                    "l2_writebacks", "uncached", "write_buffer_stalls", "l1p_misses", "l1p_branch_misses", "l1p_l2_misses")
+                    "l2_writebacks", "uncached", "write_buffer_stalls", "l1p_misses", "l1p_branch_misses", "l1p_l2_misses",
+                    "l1p_l2_branch_misses")
 
     def cache_model(self, enabled=True):
         """Count data cache hits and misses of the CPU's loads and stores from here on (core/cache.h). Turning it

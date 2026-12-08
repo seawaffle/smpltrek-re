@@ -1768,11 +1768,11 @@ class Board(unittest.TestCase):
             first = cpu.cache_model_stats()
             cpu.reset(BASE, return_address=0xdead0000); cpu.run(1000)
             second = cpu.cache_model_stats()
-        counts = lambda stats: tuple(stats["total"][k] for k in ("l1p_misses", "l1p_branch_misses", "l1p_l2_misses"))
+        counts = lambda stats: tuple(stats["total"][k] for k in ("l1p_misses", "l1p_branch_misses", "l1p_l2_misses", "l1p_l2_branch_misses"))
         self.assertEqual(first["l1p_bytes"], 32768)
-        self.assertEqual(counts(first), (3, 2, 2))
+        self.assertEqual(counts(first), (3, 2, 2, 2))
         self.assertEqual({row["pc"] for row in first["rows"] if row["l1p_misses"]}, {BASE, BASE + 32, FAR})
-        self.assertEqual(counts(second), (5, 4, 2))
+        self.assertEqual(counts(second), (5, 4, 2, 2))
 
     def test_cache_model_counts_l1d_and_l2_misses_and_changes_nothing(self):
         # SPRUFK5A: L1D two ways of 64-byte lines, read-allocate only; L2 four ways of 128-byte lines, allocating on
@@ -1851,8 +1851,8 @@ class Board(unittest.TestCase):
             costs = dict(l1d_load_miss=10, l1d_store_miss=0, l2_load_miss=200, l2_store_miss=150, l2_writeback=50)
             self.assertEqual(cache_report.estimate(inside, costs), 200)   # one load that missed both: charged once
             self.assertEqual(cache_report.estimate(inside), 147)          # at the costs measured on a unit
-            # The fitted costs add 0.4 a store of any kind.
-            self.assertEqual(cache_report.estimate(inside, cache_report.FITTED_COSTS), 147 + 0.4 * inside["stores"])
+            # The fitted costs add 0.36 a store of any kind.
+            self.assertEqual(cache_report.estimate(inside, cache_report.FITTED_COSTS), 147 + 0.36 * inside["stores"])
             report = cache_report.text(stats, table, interrupt=4, costs=costs)
             self.assertIn("in CPU interrupt 4", report); self.assertIn("handler", report); self.assertNotIn("main", report)
             cpu.cache_model()                                     # again while on: empty counts, as documented

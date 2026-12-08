@@ -1714,7 +1714,8 @@ What is modelled, from SPRUFK5A chapters 3 and 4 (`core/cache.h`):
   packet issued outside a loop buffer reads the lines it spans; a miss goes to L2, which allocates the line as for
   a data read. Each row counts `l1p_misses`, `l1p_l2_misses`, and `l1p_branch_misses`: the misses on neither the
   line after the one fetched before nor the line after the last miss, which a sequential fetch-ahead wouldn't
-  have covered. L1PINV, L1PIBAR and the L2 invalidates empty it.
+  have covered; `l1p_l2_branch_misses` splits `l1p_l2_misses` the same way. L1PINV, L1PIBAR and the L2
+  invalidates empty it.
 
 What is not: any cost in cycles (`cache_report.estimate` adds them afterwards), the freeze modes, the write
 buffer's merging, and lines made stale by a DMA or host write. Compiled blocks and the recurrence fast-forward are off
@@ -1760,7 +1761,9 @@ and 58.
 | a store missing both, replacing a clean line | 160.9, 161.1 (s20, s21) | 129 (31 too little) |
 | stores missing both, three in four replacing a written line | 187.1 (s17) | 129, and 58 for the writeback |
 | code that misses L1P, in sequence | nothing measurable (s23, s24) | nothing |
-| a call into code L1P doesn't hold, out of sequence | about 23 a call (s24) | 23 a `l1p_branch_misses` |
+| a call into code L1P doesn't hold, out of sequence | about 23 a call (s24, s25; 16.4 for 2-packet functions) | 23 a `l1p_branch_misses` |
+| the same, missing L2 too | 311 more (s25) | 311 more a `l1p_l2_branch_misses` |
+| code that misses L2, in sequence | not measured | nothing |
 
 L2 hits overlap when loads don't depend on each other; L2 misses don't overlap at all. The store miss is kept at 129
 plus 58 rather than 160 plus 58 because the rings app (below), whose store misses replace written lines, comes out
@@ -1892,6 +1895,29 @@ size:
 
 A code fetch that misses L2 too (from 4 to 28 a block here) hasn't been timed and is charged nothing; at an L2 load
 miss's 147 it would close up to another 0.9 points.
+
+**Unit session 25 (2026-12-07): a cost a call, and a code fetch that misses L2.** Functions of 2, 4 and 8 fetch
+packets, spread so that every call misses L1P, cost 16.4, 23.2 and 23.2 cycles a call above here (17.2 above their
+packed version at 8 packets). A cost a packet would have read 12, 23 and 46, so the charge stays one 23 a miss out
+of sequence. 16 run-time copies of one function in a single L2 set, so that every call misses L2 as well, cost
+310.8 a call more than the same 16 in different sets: the model counts one `l1p_l2_branch_misses` a call there and
+none in the other, so **311 more**, about twice a data L2 miss. Only the misses out of sequence are charged; a code
+fetch in sequence that misses L2 hasn't been timed. `call_packed8` (8-packet functions packed into 16 KiB) reads
+6.0 a call above here, where the model sees only misses in sequence, as in `branch_packed`, which reads as here:
+not explained.
+
+With the code L2 cost CAPACITY comes out 3.7 to 4.7% below the unit with `UNIT_COSTS`; the program cache now makes
+0.7 to 1.0 points of the estimate. `FITTED_COSTS` carries the rest as 0.36 a store:
+
+| Size | Here | L1P misses out of sequence | L2 too | Here plus `UNIT_COSTS` | Here plus `FITTED_COSTS` | Unit |
+|---|---|---|---|---|---|---|
+| 4 x 4 | 113,572 | 54 | 0.9 | 145,657 (−4.3%) | 151,231 (−0.7%) | 152,247 |
+| 10 x 0 | 98,505 | 44 | 0.5 | 124,703 (−4.0%) | 129,897 (0.0%) | 129,958 |
+| 10 x 2 | 139,524 | 54 | 1.2 | 178,464 (−4.7%) | 185,905 (−0.7%) | 187,293 |
+| 10 x 4 | 179,586 | 55 | 1.7 | 229,111 (−4.1%) | 238,792 (−0.1%) | 239,005 |
+| 10 x 8 | 260,218 | 54 | 4.3 | 329,919 (−4.4%) | 344,035 (−0.3%) | 345,000 |
+| 16 x 4 | 245,542 | 55 | 3.1 | 311,978 (−4.6%) | 325,767 (−0.4%) | 327,167 |
+| 10 x 12 | 340,771 | 55 | 7.0 | 430,409 (−3.7%) | 449,118 (+0.5%) | 446,945 |
 
 `cpu.cache_model()` called while the model is already on now empties the caches and counts as documented; before, it
 kept them, so a second measurement in one emulation summed with the first.
@@ -2034,14 +2060,14 @@ channel every 100 ms. Over 400 blocks, with no underrun:
   with a click); the USB send 23 (no host attached); `audio_render_main`'s own code 17,800.
 - A preview from SAMPLE POOL (the file player through the resampler) costs 13,600 a block, 6,900 of it the
   resampler (a 48 kHz file). It was timed with the sequencer stopped: the pool page's preview stopped playback here.
-- `stock_capacity.py heavy --cache` runs the cache model too. At the unit's costs (`UNIT_COSTS` after session 24)
-  the misses in interrupt 5 would add about 117,000 cycles a block, so about 743,900 (75.0%) on average; with
-  `FITTED_COSTS` ("Data cache model" above) about 146,200, so about 773,100 (77.9%). 5,590 stores a block miss L1D
+- `stock_capacity.py heavy --cache` runs the cache model too. At the unit's costs (`UNIT_COSTS` after session 25)
+  the misses in interrupt 5 would add about 144,300 cycles a block, so about 771,200 (77.7%) on average; with
+  `FITTED_COSTS` ("Data cache model" above) about 170,600, so about 797,500 (80.4%). 5,590 stores a block miss L1D
   and hit L2. Stock's code is much larger than CAPACITY's: 1,832 L1P misses a block, 430 of them out of sequence
-  (9,900 cycles), and its code now displaces data from L2 (271 data L2 load misses a block, 178 before the model
-  had L1P; about 18,900 cycles with the extra store misses and writebacks). 192 code fetches a block miss L2 too
-  and are charged nothing; at an L2 load miss's 147 they would add about 28,200 more (78%). (Before L1P:
-  88,200 and 72.1%; session 17's costs: 57,400 and 69%.)
+  (9,900 cycles), 88 of those missing L2 too (27,400), and it displaces data from L2 (271 data L2 load misses a
+  block, 178 before the model had L1P; about 18,900 cycles with the extra store misses and writebacks). 104 code
+  fetches in sequence miss L2 and are charged nothing. (Session 24's costs: 117,000 and 75.0%; before L1P: 88,200
+  and 72.1%; session 17's costs: 57,400 and 69%.)
 - `stock_capacity.py effects` selects each of the 36 rack effects alone on the FUNK drum project (60 blocks each).
   The cost of `process`, cycles a block (min / mean / max):
 

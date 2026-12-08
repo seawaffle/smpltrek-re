@@ -29,8 +29,8 @@
 // L1P, the program cache (SPRUFK5A chapter 2): direct-mapped, 32-byte lines (a fetch packet each), its size the
 // guest's L1PCFG mode. Each packet the CPU issues outside a loop buffer reads the lines it spans; a line L1P lacks
 // is read from L2, which allocates it as it would a data read (so code and data share L2 here as on the chip).
-// `l1p_misses` counts them all, and `l1p_l2_misses` those L2 lacked too. `l1p_branch_misses` counts the misses a
-// sequential fetch-ahead would not have covered: on neither the line after the one fetched before nor the line
+// `l1p_misses` counts them all, and `l1p_l2_misses` those L2 lacked too. `l1p_branch_misses` and
+// `l1p_l2_branch_misses` count the misses of each a sequential fetch-ahead would not have covered: on neither the line after the one fetched before nor the line
 // after the last one missed. Enaga's unit sessions 23 and 24 (2026-12-07): code that misses L1P on every line costs
 // nothing as long as the misses run in sequence (`code_large`, 48 KiB straight; `branch_packed`, 64 small functions
 // one after another, each called cold from a loop elsewhere: 256 misses and 64 calls a run, nothing measurable).
@@ -41,7 +41,7 @@ class CacheModel {
 public:
     struct Row { uint64_t loads = 0, stores = 0, l1d_load_misses = 0, l1d_store_misses = 0, l2_load_misses = 0,
                           l2_store_misses = 0, l2_writebacks = 0, uncached = 0, write_buffer_stalls = 0,
-                          l1p_misses = 0, l1p_branch_misses = 0, l1p_l2_misses = 0; };
+                          l1p_misses = 0, l1p_branch_misses = 0, l1p_l2_misses = 0, l1p_l2_branch_misses = 0; };
 private:
     struct Level {
         unsigned ways, shift; uint32_t sets = 0;
@@ -155,6 +155,7 @@ public:
                     if (!sequential) row.l1p_branch_misses++;
                     if (!internal && !l2.find(at)) {
                         row.l1p_l2_misses++;
+                        if (!sequential) row.l1p_l2_branch_misses++;
                         if (l2.sets && l2.allocate(at, false).dirty) row.l2_writebacks++;
                     }
                     l1p.allocate(at, false); missed = number;
