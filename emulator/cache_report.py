@@ -73,13 +73,20 @@ def totals(rows, interrupt=None):
 # store miss is charged 129 plus a writeback's 58, session 17's sustained 187, because with 160 plus 58 the rings
 # app (a store miss replacing a written line on every ring write) comes out 3.8 points above the unit, while 129
 # brings it within 0.6: a store's writeback seems to overlap the store. A clean replacement is charged 31 too little.
-UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=5.3, l2_load_miss=147, l2_store_miss=129, l2_writeback=58)
+# The program cache (L1P), sessions 23 and 24: code that misses L1P costs nothing while the misses run in sequence
+# (48 KiB of straight-line code, and 64 small functions one after another called cold, read as here). Calls into 64
+# functions 1 KiB apart that conflict in L1P read 2.9 cycles a step above the packed ones, 11,900 cycles a run of
+# 512 calls; the model counts 519 more misses out of sequence (l1p_branch_misses) there -> 23 each. A code fetch
+# that misses L2 as well (l1p_l2_misses) hasn't been timed and is charged nothing.
+UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=5.3, l2_load_miss=147, l2_store_miss=129, l2_writeback=58,
+                  l1p_branch_miss=23)
 ASSUMED_COSTS = UNIT_COSTS   # the name before the costs were measured
-# Fitted, not measured: UNIT_COSTS plus 0.5 cycles a store of any kind. With UNIT_COSTS, Enaga's CAPACITY workload
-# (seven sizes, unit session 20 against this emulator) comes out 4.7 to 6.2% below the unit; the rest scales with
-# the loads, the stores and the core's cycles alike, so where it comes from isn't known (the program cache isn't
-# modelled, for one). The per-store term is one way to carry it; with it every size is within 1.1% of the unit.
-FITTED_COSTS = dict(UNIT_COSTS, store=0.5)
+# Fitted, not measured: UNIT_COSTS plus 0.4 cycles a store of any kind. With UNIT_COSTS, Enaga's CAPACITY workload
+# (seven sizes, unit session 20 against this emulator's counts of 2026-12-07) comes out 4.2 to 4.9% below the unit;
+# the program cache accounts for only 0.4 to 0.8 points of that (about 55 L1P misses out of sequence a block at
+# every size). The rest scales with the loads, the stores and the core's cycles alike, so where it comes from isn't
+# known. The per-store term is one way to carry it; with it every size is within 0.5% of the unit.
+FITTED_COSTS = dict(UNIT_COSTS, store=0.4)
 # The write buffer the cache model simulates (core/cache.h: 7 entries, one drained every 6 cycles, fitted to the
 # session 22 bursts) charged instead of the flat L1D store miss. Not the default: on CAPACITY it comes out 7.7 to
 # 12.9% below the unit (the flat cost: 5.2 to 6.5%), because stores scattered among other work, which never fill
@@ -91,14 +98,16 @@ def estimate(counts, costs=UNIT_COSTS):
     """Cycles the misses in `counts` (a row, a function's counts or totals()) would add on the chip, at `costs` a
     miss. The emulator charges none of it: add this to a load it reports to estimate the unit's. An L2 miss is
     also an L1D miss in the counts, and is charged only as the L2 miss. An optional `store` cost is charged for
-    every store (FITTED_COSTS has one), and `write_buffer_stall` for each cycle of `write_buffer_stalls`
-    (BUFFER_COSTS)."""
+    every store (FITTED_COSTS has one), `write_buffer_stall` for each cycle of `write_buffer_stalls`
+    (BUFFER_COSTS), and `l1p_branch_miss` and `l1p_l2_miss` for the program cache's counts."""
     l2_loads, l2_stores = counts["l2_load_misses"], counts["l2_store_misses"]
     return ((counts["l1d_load_misses"] - l2_loads) * costs["l1d_load_miss"] +
             (counts["l1d_store_misses"] - l2_stores) * costs["l1d_store_miss"] +
             l2_loads * costs["l2_load_miss"] + l2_stores * costs["l2_store_miss"] + counts["l2_writebacks"] * costs["l2_writeback"] +
             counts["stores"] * costs.get("store", 0) +
-            counts.get("write_buffer_stalls", 0) * costs.get("write_buffer_stall", 0))
+            counts.get("write_buffer_stalls", 0) * costs.get("write_buffer_stall", 0) +
+            counts.get("l1p_branch_misses", 0) * costs.get("l1p_branch_miss", 0) +
+            counts.get("l1p_l2_misses", 0) * costs.get("l1p_l2_miss", 0))
 
 
 def text(stats, table, per=1.0, unit="", top=25, interrupt=None, costs=None):

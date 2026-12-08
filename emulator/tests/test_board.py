@@ -1749,6 +1749,31 @@ class Board(unittest.TestCase):
         self.assertEqual(stalls(False), 0)          # three stores: the buffer never fills
         self.assertGreater(stalls(True), 0)         # the second load misses L1D while three entries drain
 
+    def test_cache_model_counts_l1p_misses_and_those_out_of_sequence(self):
+        # L1P is direct-mapped, 32 KiB of 32-byte lines: 0xc0000000 and 0xc0008000 share a line. Two lines in a row,
+        # then a branch to 0xc0008000, which returns: three misses, of which the first and the branch target are out
+        # of sequence; L2 (128-byte lines) misses twice. Run again, the first line and the target miss L1P again, each
+        # having replaced the other, and the second line is still held; L2 holds all three.
+        BASE, FAR = 0xc0000000, 0xc0008000
+        rows = [(BASE + 4 * i, "nop 1") for i in range(14)] + [(BASE + 56, f"b .S1 {FAR:08x}"), (BASE + 60, "nop 5")]
+        rows += [(FAR + 4 * i, "nop 1") for i in range(6)] + [(FAR + 24, "b .S2 b3"), (FAR + 28, "nop 5")]
+        with CPU(self.work, decode=False) as cpu:
+            cpu.enable_board()
+            cpu.map(BASE, 1 << 16, 7)
+            for address, text in rows:
+                cpu.install(address, address + 4, False, address & ~31, 32, (Instruction * 1)(instruction(address, text)))
+            self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840020, 4); self.put(cpu, 0x01848300, 1)
+            cpu.cache_model()
+            cpu.reset(BASE, return_address=0xdead0000); cpu.run(1000)
+            first = cpu.cache_model_stats()
+            cpu.reset(BASE, return_address=0xdead0000); cpu.run(1000)
+            second = cpu.cache_model_stats()
+        counts = lambda stats: tuple(stats["total"][k] for k in ("l1p_misses", "l1p_branch_misses", "l1p_l2_misses"))
+        self.assertEqual(first["l1p_bytes"], 32768)
+        self.assertEqual(counts(first), (3, 2, 2))
+        self.assertEqual({row["pc"] for row in first["rows"] if row["l1p_misses"]}, {BASE, BASE + 32, FAR})
+        self.assertEqual(counts(second), (5, 4, 2))
+
     def test_cache_model_counts_l1d_and_l2_misses_and_changes_nothing(self):
         # SPRUFK5A: L1D two ways of 64-byte lines, read-allocate only; L2 four ways of 128-byte lines, allocating on
         # loads and stores; least recently used replaced. 32 KiB of L1D: lines 16 KiB apart share a set.
@@ -1826,8 +1851,8 @@ class Board(unittest.TestCase):
             costs = dict(l1d_load_miss=10, l1d_store_miss=0, l2_load_miss=200, l2_store_miss=150, l2_writeback=50)
             self.assertEqual(cache_report.estimate(inside, costs), 200)   # one load that missed both: charged once
             self.assertEqual(cache_report.estimate(inside), 147)          # at the costs measured on a unit
-            # The fitted costs add 0.5 a store of any kind.
-            self.assertEqual(cache_report.estimate(inside, cache_report.FITTED_COSTS), 147 + 0.5 * inside["stores"])
+            # The fitted costs add 0.4 a store of any kind.
+            self.assertEqual(cache_report.estimate(inside, cache_report.FITTED_COSTS), 147 + 0.4 * inside["stores"])
             report = cache_report.text(stats, table, interrupt=4, costs=costs)
             self.assertIn("in CPU interrupt 4", report); self.assertIn("handler", report); self.assertNotIn("main", report)
             cpu.cache_model()                                     # again while on: empty counts, as documented

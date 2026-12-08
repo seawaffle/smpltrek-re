@@ -112,9 +112,10 @@ int c6_stop_at(void *machine, uint32_t kind, uint32_t number, uint64_t count);
    stores by the address of the instruction's fetch packet, charges no cycle and changes nothing the guest sees.
    Turning it on empties the model's caches and its counts and takes the sizes and cacheable regions from the guest's
    registers; compiled blocks and the recurrence fast-forward are off while it is on, and the run is otherwise the
-   same. c6_cache_model_stats: fields[4] = on, L1D bytes, L2 bytes, rows; each row is 9 counts: loads, stores,
-   L1D load misses, L1D store misses, L2 load misses, L2 store misses, L2 writebacks of a replaced line,
-   accesses to memory that is not cached, and cycles the stores would have waited for the write buffer (cache.h). A row is for one fetch packet address in one context: `interrupts` gives
+   same. c6_cache_model_stats: fields[5] = on, L1D bytes, L2 bytes, rows, L1P bytes; each row is 12 counts: loads,
+   stores, L1D load misses, L1D store misses, L2 load misses, L2 store misses, L2 writebacks of a replaced line,
+   accesses to memory that is not cached, cycles the stores would have waited for the write buffer, L1P misses,
+   those of them not on the line after the one fetched before, and those L2 missed too (cache.h). A row is for one fetch packet address in one context: `interrupts` gives
    the CPU interrupt the accesses ran in (the outermost if they nest), 0 for none. Call it with capacity 0 for the
    row count. */
 int c6_cache_model(void *machine, uint32_t enabled);

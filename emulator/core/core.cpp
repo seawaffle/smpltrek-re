@@ -541,6 +541,7 @@ public:
     uint64_t held[2] = {0, 0};
     void cache_configure() {
         data_cache.l1d_mode(board.cache_register(0x40) & 7); data_cache.l2_mode(board.cache_register(0) & 7);
+        data_cache.l1p_mode(board.cache_register(0x20) & 7);
         for (unsigned index = 0; index < 256; index++) data_cache.cacheable[index] = board.cache_register(0x8000 + index * 4) & 1;
     }
     // The guest wrote a cache control register (SPRUFK5A Tables 3-4, 3-5, 4-5, 4-6). A block operation starts with
@@ -548,12 +549,14 @@ public:
     void cache_written(uint32_t off, uint32_t value) {
         if (off == 0) return data_cache.l2_mode(value & 7);
         if (off == 0x40) return data_cache.l1d_mode(value & 7);
+        if (off == 0x20) return data_cache.l1p_mode(value & 7);
         if (off >= 0x8000) { data_cache.cacheable[(off - 0x8000) / 4] = value & 1; return; }
         const uint64_t all = uint64_t(1) << 32;
         switch (off) {
         case 0x5000: if (value & 1) data_cache.coherence(true, 0, all, true, true); return;        // L2WB
-        case 0x5004: if (value & 1) data_cache.coherence(true, 0, all, false, true); return;       // L2WBINV
-        case 0x5008: if (value & 1) data_cache.coherence(true, 0, all, false, false); return;      // L2INV
+        case 0x5004: if (value & 1) { data_cache.coherence(true, 0, all, false, true); data_cache.invalidate_program(0, all); } return;   // L2WBINV
+        case 0x5008: if (value & 1) { data_cache.coherence(true, 0, all, false, false); data_cache.invalidate_program(0, all); } return;  // L2INV
+        case 0x5028: if (value & 1) data_cache.invalidate_program(0, all); return;                  // L1PINV
         case 0x5040: if (value & 1) data_cache.coherence(false, 0, all, true, true); return;       // L1DWB
         case 0x5044: if (value & 1) data_cache.coherence(false, 0, all, false, true); return;      // L1DWBINV
         case 0x5048: if (value & 1) data_cache.coherence(false, 0, all, false, false); return;     // L1DINV
@@ -562,8 +565,9 @@ public:
         if (!(value & 0xffff)) return;
         switch (off) {
         case 0x4004: data_cache.coherence(true, base, end, true, true); return;              // L2WWC
-        case 0x4014: data_cache.coherence(true, base, end, false, true); return;             // L2WIWC
-        case 0x401c: data_cache.coherence(true, base, end, false, false); return;            // L2IWC
+        case 0x4014: data_cache.coherence(true, base, end, false, true); data_cache.invalidate_program(base, end); return;  // L2WIWC
+        case 0x401c: data_cache.coherence(true, base, end, false, false); data_cache.invalidate_program(base, end); return; // L2IWC
+        case 0x4024: data_cache.invalidate_program(base, end); return;                        // L1PIWC
         case 0x4044: data_cache.coherence(false, base, end, true, true); return;             // L1DWWC
         case 0x4034: data_cache.coherence(false, base, end, false, true); return;            // L1DWIWC
         case 0x404c: data_cache.coherence(false, base, end, false, false); return;           // L1DIWC
@@ -2895,6 +2899,7 @@ public:
                     } else if (block_heat_enabled && block_seek && branches.empty()) { block_heat[pc]++; block_seek = false; }
                 }
                 const auto *decoded = fetch(pc);
+                if (data_cache.enabled && decoded) [[unlikely]] data_cache.fetch(pc, decoded->next, interrupt_context());
                 if (!decoded || !decoded->executable) {
                     check(pc, 2, C6_EXECUTE);
                     if (decoded) decoded->executable = true;
@@ -3608,13 +3613,15 @@ int c6_cache_model_stats(void *handle, uint32_t *pcs, uint32_t *interrupts, uint
     return guarded(m, [&] {
         const auto &result = m->data_cache.result();
         fields[0] = m->data_cache.enabled; fields[1] = m->data_cache.l1d_size(); fields[2] = m->data_cache.l2_size(); fields[3] = result.size();
+        fields[4] = m->data_cache.l1p_size();
         uint32_t index = 0;
         for (const auto &[key, row] : result) {
             if (index == capacity) break;
             pcs[index] = uint32_t(key); interrupts[index] = uint32_t(key >> 32);
-            const uint64_t values[9] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
-                                        row.l2_store_misses, row.l2_writebacks, row.uncached, row.write_buffer_stalls};
-            std::copy(values, values + 9, rows + size_t(index) * 9);
+            const uint64_t values[12] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
+                                         row.l2_store_misses, row.l2_writebacks, row.uncached, row.write_buffer_stalls,
+                                         row.l1p_misses, row.l1p_branch_misses, row.l1p_l2_misses};
+            std::copy(values, values + 12, rows + size_t(index) * 12);
             index++;
         }
     });

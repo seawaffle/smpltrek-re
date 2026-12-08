@@ -478,7 +478,7 @@ class CPU:
         return dict(depth=fields[0], cycles=list(fields[1:]))
 
     CACHE_COUNTS = ("loads", "stores", "l1d_load_misses", "l1d_store_misses", "l2_load_misses", "l2_store_misses",
-                    "l2_writebacks", "uncached", "write_buffer_stalls")
+                    "l2_writebacks", "uncached", "write_buffer_stalls", "l1p_misses", "l1p_branch_misses", "l1p_l2_misses")
 
     def cache_model(self, enabled=True):
         """Count data cache hits and misses of the CPU's loads and stores from here on (core/cache.h). Turning it
@@ -514,17 +514,18 @@ class CPU:
 
     def cache_model_stats(self):
         """`rows`: one dict per fetch packet address (`pc`) and context (`interrupt`: the CPU interrupt the accesses
-        ran in, the outermost if they nest, or 0 outside any) with the counts in CACHE_COUNTS; `total` their sum."""
+        ran in, the outermost if they nest, or 0 outside any) with the counts in CACHE_COUNTS; `total` their sum.
+        The L1P counts are for the packet whose fetch missed."""
         self.ensure_open()
-        fields = (C.c_uint64 * 4)()
+        fields = (C.c_uint64 * 5)()
         self.checked(self.lib.c6_cache_model_stats(self.handle, None, None, None, 0, fields))
-        count = fields[3]
-        pcs = (C.c_uint32 * max(count, 1))(); contexts = (C.c_uint32 * max(count, 1))(); values = (C.c_uint64 * (9 * max(count, 1)))()
+        count, width = fields[3], len(self.CACHE_COUNTS)
+        pcs = (C.c_uint32 * max(count, 1))(); contexts = (C.c_uint32 * max(count, 1))(); values = (C.c_uint64 * (width * max(count, 1)))()
         self.checked(self.lib.c6_cache_model_stats(self.handle, pcs, contexts, values, count, fields))
-        rows = [dict(zip(self.CACHE_COUNTS, values[index * 9:index * 9 + 9]), pc=pcs[index], interrupt=contexts[index])
+        rows = [dict(zip(self.CACHE_COUNTS, values[index * width:index * width + width]), pc=pcs[index], interrupt=contexts[index])
                 for index in range(count)]
         rows.sort(key=lambda row: (row["pc"], row["interrupt"]))
-        return dict(enabled=bool(fields[0]), l1d_bytes=fields[1], l2_bytes=fields[2], rows=rows,
+        return dict(enabled=bool(fields[0]), l1d_bytes=fields[1], l2_bytes=fields[2], l1p_bytes=fields[4], rows=rows,
                     total={name: sum(row[name] for row in rows) for name in self.CACHE_COUNTS})
 
     def enable_board(self, profile=0):

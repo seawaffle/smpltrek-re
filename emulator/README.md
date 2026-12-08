@@ -1710,9 +1710,14 @@ What is modelled, from SPRUFK5A chapters 3 and 4 (`core/cache.h`):
 - The sizes are the guest's own L1DCFG and L2CFG, and what is cacheable its MAR bits. A mode change empties
   that cache.
 - The guest's block and global invalidate and writeback operations are followed. One on L2 acts on L1D too.
+- **L1P** (added 2026-12-07, after unit session 24): direct-mapped, 32-byte lines, its size from L1PCFG. Each
+  packet issued outside a loop buffer reads the lines it spans; a miss goes to L2, which allocates the line as for
+  a data read. Each row counts `l1p_misses`, `l1p_l2_misses`, and `l1p_branch_misses`: the misses on neither the
+  line after the one fetched before nor the line after the last miss, which a sequential fetch-ahead wouldn't
+  have covered. L1PINV, L1PIBAR and the L2 invalidates empty it.
 
-What is not: any cost in cycles (the unit's miss costs are not measured), L1P, the freeze modes, the write
-buffer, and lines made stale by a DMA or host write. Compiled blocks and the recurrence fast-forward are off
+What is not: any cost in cycles (`cache_report.estimate` adds them afterwards), the freeze modes, the write
+buffer's merging, and lines made stale by a DMA or host write. Compiled blocks and the recurrence fast-forward are off
 while it runs, so it is slower.
 
 **Checked against a known case (simulated, 2026-12-04).** STRATA's HALL reverb cost about 40 points of load on
@@ -1754,6 +1759,8 @@ and 58.
 | a store that misses L1D and hits L2 | 6.3 a word store (s21; 1.0 here) | 5.3 |
 | a store missing both, replacing a clean line | 160.9, 161.1 (s20, s21) | 129 (31 too little) |
 | stores missing both, three in four replacing a written line | 187.1 (s17) | 129, and 58 for the writeback |
+| code that misses L1P, in sequence | nothing measurable (s23, s24) | nothing |
+| a call into code L1P doesn't hold, out of sequence | about 23 a call (s24) | 23 a `l1p_branch_misses` |
 
 L2 hits overlap when loads don't depend on each other; L2 misses don't overlap at all. The store miss is kept at 129
 plus 58 rather than 160 plus 58 because the rings app (below), whose store misses replace written lines, comes out
@@ -1856,6 +1863,35 @@ cost on every taken branch: CAPACITY lands 9,400 to 22,300 branches a block (cou
 kept), and what `UNIT_COSTS` leaves unexplained comes to about one cycle a branch and fits branches worse than
 loads, stores or cycles. The 5 to 6% left in CAPACITY is still unexplained. The writeback read 60 this time (58,
 58.5, 66.7 before); it stays at 58.
+
+**Unit session 24 (2026-12-07): branching into code L1P doesn't hold costs about 23 cycles.** `code_compact` read
+5.1 this time, as here, so session 23's 5.9 belonged to that session; a warm call and a 1,024-step call read the same.
+Two new readings call 64 small functions (4 fetch packets each) 512 times through a table, after `code_large` has
+filled L1P: packed into 8 KiB they read 7.5 cycles a step, as here; each aligned to 1 KiB, so that every call
+misses L1P, they read 10.4. That is 11,900 cycles a run. The cache model, now with L1P, counts 2,048 misses a run
+in the spread functions and 256 in the packed ones, and the packed ones cost nothing: misses that follow on from
+the line before are covered by the fetch. Counting only misses out of sequence, the spread run has 519 more than
+the packed one, so **23 cycles each**, now `l1p_branch_miss` in `UNIT_COSTS`. It fits every program-cache
+reading: `code_large` and a cold `code_compact` have 0 to 2 such misses a call.
+
+**It isn't CAPACITY's missing 5%.** CAPACITY's audio interrupt (counted again here on Enaga `9c97b7e`) makes about
+520 L1P misses a block at every size, 55 of them out of sequence, so 1,250 cycles: 0.4 to 0.8 points. The code
+now also competes with data for L2, which adds a few L2 misses a block. With `UNIT_COSTS` CAPACITY now comes out
+4.2 to 4.9% below the unit; `FITTED_COSTS` carries the rest as 0.4 cycles a store (was 0.5), within 0.5% at every
+size:
+
+| Size | Here | Here plus `UNIT_COSTS` estimate | Here plus `FITTED_COSTS` estimate | Unit |
+|---|---|---|---|---|
+| 4 x 4 | 113,572 | 145,371 (−4.5%) | 151,564 (−0.4%) | 152,247 |
+| 10 x 0 | 98,505 | 124,549 (−4.2%) | 130,319 (+0.3%) | 129,958 |
+| 10 x 2 | 139,524 | 178,096 (−4.9%) | 186,362 (−0.5%) | 187,293 |
+| 10 x 4 | 179,586 | 228,593 (−4.4%) | 239,350 (+0.1%) | 239,005 |
+| 10 x 8 | 260,218 | 328,583 (−4.8%) | 344,267 (−0.2%) | 345,000 |
+| 16 x 4 | 245,542 | 311,018 (−4.9%) | 326,338 (−0.3%) | 327,167 |
+| 10 x 12 | 340,771 | 428,223 (−4.2%) | 449,010 (+0.5%) | 446,945 |
+
+A code fetch that misses L2 too (from 4 to 28 a block here) hasn't been timed and is charged nothing; at an L2 load
+miss's 147 it would close up to another 0.9 points.
 
 `cpu.cache_model()` called while the model is already on now empties the caches and counts as documented; before, it
 kept them, so a second measurement in one emulation summed with the first.
