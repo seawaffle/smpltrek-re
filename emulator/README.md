@@ -1710,9 +1710,15 @@ What is modelled, from SPRUFK5A chapters 3 and 4 (`core/cache.h`):
 - The sizes are the guest's own L1DCFG and L2CFG, and what is cacheable its MAR bits. A mode change empties
   that cache.
 - The guest's block and global invalidate and writeback operations are followed. One on L2 acts on L1D too.
+- **L1P** (added 2026-12-07, after unit session 24): direct-mapped, 32-byte lines, its size from L1PCFG. Each
+  packet issued outside a loop buffer reads the lines it spans; a miss goes to L2, which allocates the line as for
+  a data read. Each row counts `l1p_misses`, `l1p_l2_misses`, and `l1p_branch_misses`: the misses on neither the
+  line after the one fetched before nor the line after the last miss, which a sequential fetch-ahead wouldn't
+  have covered; `l1p_l2_branch_misses` splits `l1p_l2_misses` the same way. L1PINV, L1PIBAR and the L2
+  invalidates empty it.
 
-What is not: any cost in cycles (the unit's miss costs are not measured), L1P, the freeze modes, the write
-buffer, and lines made stale by a DMA or host write. Compiled blocks and the recurrence fast-forward are off
+What is not: any cost in cycles (`cache_report.estimate` adds them afterwards), the freeze modes, the write
+buffer's merging, and lines made stale by a DMA or host write. Compiled blocks and the recurrence fast-forward are off
 while it runs, so it is slower.
 
 **Checked against a known case (simulated, 2026-12-04).** STRATA's HALL reverb cost about 40 points of load on
@@ -1740,17 +1746,28 @@ main loop's. A handler that never returns with `B IRP` is not seen to end; nothi
 Enaga or stock.
 
 `cache_report.estimate(counts, costs)` turns counts into the cycles they would add on the chip; the emulator
-itself still charges none. `cache_report.UNIT_COSTS` are **measured on a SmplTrek** (Enaga's unit session 17,
-2026-12-05: dependent loads in cacheable DDR, interrupts off, timed with TSCL):
+itself still charges none. `cache_report.UNIT_COSTS` are **measured on a SmplTrek** (Enaga's unit sessions 17, 20
+and 21, 2026-12-05 to 07: timed loops in cacheable DDR, TSCL; each cost is the unit's figure less the same loop's
+cycles here, where no miss is charged). Updated 2026-12-07 after session 21; the session 17 set was 13, 0, 138, 129
+and 58.
 
 | Access | Cycles on the unit | Charged by `estimate` |
 |---|---|---|
-| a load that hits L1D | 5.0 | nothing: the emulator's own cost |
-| a load that misses L1D, served by L2 | 18.0 | 13 |
-| a load that misses L2, served by DDR | 143.1 | 138 |
-| the same, replacing a written L2 line | 200.8 | 138, and 58 for the writeback |
-| stores, one a line, missing both, sustained | 187.1 each | 129, and 58 for the writeback |
-| a store that misses L1D and hits L2 | not measured | 0: the write buffer takes it |
+| a load that hits L1D | 5.0 to 5.1 | nothing: the emulator's own cost |
+| a load that misses L1D, served by L2 | 18.0 dependent (s17, s21); 8.1 eight in flight (s21) | 13 (the dependent figure) |
+| a load that misses L2, served by DDR | 143.1, 152.5, 151.5 dependent; 153.0 independent (s21) | 147 |
+| the same, replacing a written L2 line | 200.8, 210.3, 210.0 | 147, and 58 for the writeback |
+| a store that misses L1D and hits L2 | 6.3 a word store (s21; 1.0 here) | 5.3 |
+| a store missing both, replacing a clean line | 160.9, 161.1 (s20, s21) | 129 (31 too little) |
+| stores missing both, three in four replacing a written line | 187.1 (s17) | 129, and 58 for the writeback |
+| code that misses L1P, in sequence | nothing measurable (s23, s24) | nothing |
+| a call into code L1P doesn't hold, out of sequence | about 23 a call (s24, s25; 16.4 for 2-packet functions) | 23 a `l1p_branch_misses` |
+| the same, missing L2 too | 311 more (s25) | 311 more a `l1p_l2_branch_misses` |
+| code that misses L2, in sequence | not measured | nothing |
+
+L2 hits overlap when loads don't depend on each other; L2 misses don't overlap at all. The store miss is kept at 129
+plus 58 rather than 160 plus 58 because the rings app (below), whose store misses replace written lines, comes out
+3.8 points above the unit with the latter and within 0.6 with the former.
 
 **Checked against a unit (Enaga's `tests/apps/rings`, session 17 build `4f060a6`, simulated here).** The app does
 the same work on eight 64 KiB rings in two layouts, one with every write head in one L2 set:
@@ -1787,11 +1804,11 @@ The STRATA runs above, in Enaga's audio interrupt (CPU interrupt 8) alone:
 **Unit session 20, and the stores that miss L1D (2026-12-07).** Enaga's `tests/apps/memcost` measured on a unit: a load
 that misses L2 at 152.5 cycles (147 more than a hit, against session 17's 138), a written line replaced at 58 more
 (the same), and a store to a line in neither cache at 160.9. Session 17's store figure, read again, had a written line
-replaced on three stores in four, so its own miss is about 144. `UNIT_COSTS` is unchanged (the rings app matches the
-unit with it). Enaga's CAPACITY workload, run here at the unit's seven sizes with the model on (simulated), costs 1.31
-to 1.34 times the emulator's cycles on the unit, and `UNIT_COSTS` explains only 35 to 55% of that gap:
+replaced on three stores in four, so its own miss is about 144. Enaga's CAPACITY workload, run here at the unit's
+seven sizes with the model on (simulated), costs 1.31 to 1.34 times the emulator's cycles on the unit, and session
+17's costs explain only 35 to 55% of that gap:
 
-| Size | Here | Unit | Gap | `UNIT_COSTS` estimate | Left | Stores missing L1D |
+| Size | Here | Unit | Gap | Session 17 costs' estimate | Left | Stores missing L1D |
 |---|---|---|---|---|---|---|
 | 4 x 4 | 113,572 | 152,247 | 38,675 | 13,444 | 25,231 | 2,923 |
 | 10 x 0 | 98,505 | 129,958 | 31,453 | 7,402 | 24,051 | 3,369 |
@@ -1801,13 +1818,106 @@ to 1.34 times the emulator's cycles on the unit, and `UNIT_COSTS` explains only 
 | 16 x 4 | 245,518 | 327,167 | 81,649 | 36,615 | 45,034 | 4,594 |
 | 10 x 12 | 340,710 | 446,945 | 106,235 | 58,531 | 47,704 | 4,198 |
 
-What is left fits 5.5 cycles a store that misses L1D and hits L2 plus 0.5 cycles a store. `cache_report.FITTED_COSTS`
-holds that (fitted, not measured); with it the emulator's cycles plus the estimate come within 1.3% of the unit at all
-seven sizes (10 x 4: 238,633 against 239,005). Two checks the fit did not use: CAPACITY's reverb, whose delay-line
-writes make 1,127 such stores a block, comes to 17,456 cycles with the fitted costs against the unit's 18,451 (9,654
-with `UNIT_COSTS`, 6,238 here); the rings app stays at 35.9% (unit 36.2%) and moves from 3.3% to 3.9% (unit 2.8%), so
-the store term is too high for that app's layout. A unit reading of stores that miss L1D and hit L2 would replace the
-fit.
+What was left fitted 5.5 cycles a store that misses L1D and hits L2 plus 0.5 cycles a store.
+
+**Unit session 21 (2026-12-07) measured that store: 6.3 cycles a word store to lines L2 holds and L1D doesn't**,
+against 1.0 for the same loop here, so 5.3 more; it is now in `UNIT_COSTS`. Session 21 also put the dependent L1D
+miss at 18.0 again, overlapped L1D misses at 8.1 (1.4 here), and independent L2 misses at 153.0, no faster than
+dependent ones. With the updated `UNIT_COSTS`, CAPACITY comes out 4.7 to 6.2% below the unit at every size:
+
+| Size | Here plus `UNIT_COSTS` estimate | Here plus `FITTED_COSTS` estimate | Unit |
+|---|---|---|---|
+| 4 x 4 | 142,847 (−6.2%) | 150,590 (−1.1%) | 152,247 |
+| 10 x 0 | 123,807 (−4.7%) | 131,026 (+0.8%) | 129,958 |
+| 10 x 2 | 176,157 (−5.9%) | 186,497 (−0.4%) | 187,293 |
+| 10 x 4 | 225,312 (−5.7%) | 238,761 (−0.1%) | 239,005 |
+| 10 x 8 | 325,204 (−5.7%) | 344,810 (−0.1%) | 345,000 |
+| 16 x 4 | 307,817 (−5.9%) | 326,971 (−0.1%) | 327,167 |
+| 10 x 12 | 423,946 (−5.1%) | 449,780 (+0.6%) | 446,945 |
+
+The 4.7 to 6.2% left fits a cost a load, a cost a store or a share of the core's cycles equally well, so its source
+isn't known (the program cache isn't modelled, for one). `cache_report.FITTED_COSTS` carries it as 0.5 cycles a store
+(fitted, not measured). CAPACITY's reverb, whose delay-line writes make 1,127 stores a block that miss L1D and hit
+L2, comes to 15,691 cycles with `UNIT_COSTS` and 17,332 with `FITTED_COSTS` (unit 18,451; 6,238 here; 9,654 with
+session 17's costs). The rings app comes to 36.8% (unit 36.2%) and 3.9% (unit 2.8%): its eight scattered stores a
+frame cost less than the measured burst of word stores, which session 22's bursts of 16, 256 and 1,024 lines should
+explain.
+
+**Unit session 22 (2026-12-07): the store cost depends on the burst.** Stores a line to lines L2 holds and L1D
+doesn't cost 2.2 cycles more than here over a burst of 16, 4.5 over 256 and 4.6 over 1,024 (stores that hit L1D: 0.2
+more). The DDR figures repeated (an L2 load miss 147.0, a writeback 66.7 this time). The cache model now simulates
+a write buffer as an estimate: stores that miss L1D and hit L2 take an entry, an entry drains every 6 cycles, and a
+store finding all 7 taken waits (`write_buffer_stalls` in each row; `cpu.cache_write_buffer(depth, drain,
+read_waits)` changes it). Depth 7 and 6 cycles fit the three bursts, and give 5.0 a word store in a long run against
+session 21's 5.3, which the fit didn't use. **But it doesn't fit real code:** charged instead of the flat 5.3
+(`cache_report.BUFFER_COSTS`), CAPACITY comes out 7.7 to 12.9% below the unit, against 5.2 to 6.5% with the flat
+cost. The buffered stores there wait 2.2 to 2.8 cycles each, and the biquads' 589 stores a block, spread among
+their arithmetic, wait none, while the unit's figures say they cost about as much as a burst. Making a load that
+misses L1D wait for the buffer to empty (`read_waits`) changes the result by less than 0.4 points. Only the rings
+app's scattered layout comes out better with the buffer (3.3% against the unit's 2.8%; 3.9% with the flat cost).
+`UNIT_COSTS` keeps the flat 5.3.
+
+**Unit session 23 (2026-12-07): the program cache costs sequential code nothing.** Enaga's `code_large`, 4,096
+dependent multiply-adds as 48 KiB of straight-line code (L1P is 32 KiB), reads 5.0 cycles a step on the unit, as
+here. The same steps as a loop (`code_compact`; GCC unrolled it to 32 steps a pass, 128 passes, 166 cycles a pass
+here) read 5.9 on the unit against 5.1 here: about 2,900 cycles more in all (24,200 against 21,248), either once
+or about 23 a pass. It isn't a
+cost on every taken branch: CAPACITY lands 9,400 to 22,300 branches a block (counted with a trial counter, not
+kept), and what `UNIT_COSTS` leaves unexplained comes to about one cycle a branch and fits branches worse than
+loads, stores or cycles. The 5 to 6% left in CAPACITY is still unexplained. The writeback read 60 this time (58,
+58.5, 66.7 before); it stays at 58.
+
+**Unit session 24 (2026-12-07): branching into code L1P doesn't hold costs about 23 cycles.** `code_compact` read
+5.1 this time, as here, so session 23's 5.9 belonged to that session; a warm call and a 1,024-step call read the same.
+Two new readings call 64 small functions (4 fetch packets each) 512 times through a table, after `code_large` has
+filled L1P: packed into 8 KiB they read 7.5 cycles a step, as here; each aligned to 1 KiB, so that every call
+misses L1P, they read 10.4. That is 11,900 cycles a run. The cache model, now with L1P, counts 2,048 misses a run
+in the spread functions and 256 in the packed ones, and the packed ones cost nothing: misses that follow on from
+the line before are covered by the fetch. Counting only misses out of sequence, the spread run has 506 to 519 more
+than the packed one, so **23 cycles each**, now `l1p_branch_miss` in `UNIT_COSTS`. It fits every program-cache
+reading: `code_large` and a cold `code_compact` have about one such miss a call.
+
+**It isn't CAPACITY's missing 5%.** CAPACITY's audio interrupt (counted again here on Enaga `9c97b7e`) makes about
+520 L1P misses a block at every size, 55 of them out of sequence, so 1,250 cycles: 0.4 to 0.8 points. The code
+now also competes with data for L2, which adds a few L2 misses a block. With `UNIT_COSTS` CAPACITY now comes out
+4.2 to 4.9% below the unit; `FITTED_COSTS` carries the rest as 0.4 cycles a store (was 0.5), within 0.5% at every
+size:
+
+| Size | Here | Here plus `UNIT_COSTS` estimate | Here plus `FITTED_COSTS` estimate | Unit |
+|---|---|---|---|---|
+| 4 x 4 | 113,572 | 145,371 (−4.5%) | 151,564 (−0.4%) | 152,247 |
+| 10 x 0 | 98,505 | 124,549 (−4.2%) | 130,319 (+0.3%) | 129,958 |
+| 10 x 2 | 139,524 | 178,096 (−4.9%) | 186,362 (−0.5%) | 187,293 |
+| 10 x 4 | 179,586 | 228,593 (−4.4%) | 239,350 (+0.1%) | 239,005 |
+| 10 x 8 | 260,218 | 328,583 (−4.8%) | 344,267 (−0.2%) | 345,000 |
+| 16 x 4 | 245,542 | 311,018 (−4.9%) | 326,338 (−0.3%) | 327,167 |
+| 10 x 12 | 340,771 | 428,223 (−4.2%) | 449,010 (+0.5%) | 446,945 |
+
+A code fetch that misses L2 too (from 4 to 28 a block here) hasn't been timed and is charged nothing; at an L2 load
+miss's 147 it would close up to another 0.9 points.
+
+**Unit session 25 (2026-12-07): a cost a call, and a code fetch that misses L2.** Functions of 2, 4 and 8 fetch
+packets, spread so that every call misses L1P, cost 16.4, 23.2 and 23.2 cycles a call above here (17.2 above their
+packed version at 8 packets). A cost a packet would have read 12, 23 and 46, so the charge stays one 23 a miss out
+of sequence. 16 run-time copies of one function in a single L2 set, so that every call misses L2 as well, cost
+310.8 a call more than the same 16 in different sets: the model counts one `l1p_l2_branch_misses` a call there and
+none in the other, so **311 more**, about twice a data L2 miss. Only the misses out of sequence are charged; a code
+fetch in sequence that misses L2 hasn't been timed. `call_packed8` (8-packet functions packed into 16 KiB) reads
+6.0 a call above here, where the model sees only misses in sequence, as in `branch_packed`, which reads as here:
+not explained.
+
+With the code L2 cost CAPACITY comes out 3.7 to 4.7% below the unit with `UNIT_COSTS`; the program cache now makes
+0.7 to 1.0 points of the estimate. `FITTED_COSTS` carries the rest as 0.36 a store:
+
+| Size | Here | L1P misses out of sequence | L2 too | Here plus `UNIT_COSTS` | Here plus `FITTED_COSTS` | Unit |
+|---|---|---|---|---|---|---|
+| 4 x 4 | 113,572 | 54 | 0.9 | 145,657 (−4.3%) | 151,231 (−0.7%) | 152,247 |
+| 10 x 0 | 98,505 | 44 | 0.5 | 124,703 (−4.0%) | 129,897 (0.0%) | 129,958 |
+| 10 x 2 | 139,524 | 54 | 1.2 | 178,464 (−4.7%) | 185,905 (−0.7%) | 187,293 |
+| 10 x 4 | 179,586 | 55 | 1.7 | 229,111 (−4.1%) | 238,792 (−0.1%) | 239,005 |
+| 10 x 8 | 260,218 | 54 | 4.3 | 329,919 (−4.4%) | 344,035 (−0.3%) | 345,000 |
+| 16 x 4 | 245,542 | 55 | 3.1 | 311,978 (−4.6%) | 325,767 (−0.4%) | 327,167 |
+| 10 x 12 | 340,771 | 55 | 7.0 | 430,409 (−3.7%) | 449,118 (+0.5%) | 446,945 |
 
 `cpu.cache_model()` called while the model is already on now empties the caches and counts as documented; before, it
 kept them, so a second measurement in one emulation summed with the first.
@@ -1950,10 +2060,14 @@ channel every 100 ms. Over 400 blocks, with no underrun:
   with a click); the USB send 23 (no host attached); `audio_render_main`'s own code 17,800.
 - A preview from SAMPLE POOL (the file player through the resampler) costs 13,600 a block, 6,900 of it the
   resampler (a 48 kHz file). It was timed with the sequencer stopped: the pool page's preview stopped playback here.
-- `stock_capacity.py heavy --cache` runs the data cache model too: at the unit's costs the misses in interrupt 5
-  would add about 57,400 cycles a block (5.8 points), so about 684,000 (69%) on average. 5,590 stores a block miss
-  L1D and hit L2, which `UNIT_COSTS` charges nothing; with `FITTED_COSTS` ("Data cache model" above) the misses
-  add about 124,200, so about 751,000 (75.7%).
+- `stock_capacity.py heavy --cache` runs the cache model too. At the unit's costs (`UNIT_COSTS` after session 25)
+  the misses in interrupt 5 would add about 144,300 cycles a block, so about 771,200 (77.7%) on average; with
+  `FITTED_COSTS` ("Data cache model" above) about 170,600, so about 797,500 (80.4%). 5,590 stores a block miss L1D
+  and hit L2. Stock's code is much larger than CAPACITY's: 1,832 L1P misses a block, 430 of them out of sequence
+  (9,900 cycles), 88 of those missing L2 too (27,400), and it displaces data from L2 (271 data L2 load misses a
+  block, 178 before the model had L1P; about 18,900 cycles with the extra store misses and writebacks). 104 code
+  fetches in sequence miss L2 and are charged nothing. (Session 24's costs: 117,000 and 75.0%; before L1P: 88,200
+  and 72.1%; session 17's costs: 57,400 and 69%.)
 - `stock_capacity.py effects` selects each of the 36 rack effects alone on the FUNK drum project (60 blocks each).
   The cost of `process`, cycles a block (min / mean / max):
 

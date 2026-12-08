@@ -54,42 +54,65 @@ def totals(rows, interrupt=None):
     return {name: sum(row[name] for row in rows if interrupt is None or row["interrupt"] == interrupt) for name in CPU.CACHE_COUNTS}
 
 
-# What a miss costs in CPU cycles, measured on a SmplTrek (Enaga's unit session 17, 2026-12-05, `readings cache`:
-# dependent loads in cacheable DDR with interrupts off, timed with TSCL):
-#   a load that hits L1D                      5.0 cycles (the baseline: the emulator already charges it)
-#   a load that misses L1D, served by L2     18.0        -> 13 more
-#   a load that misses L2, served by DDR    143.1        -> 138 more
-#   the same, replacing a written L2 line   200.8        -> a writeback is 58 more
-#   stores, one a line, missing both        187.1 each over 1 MiB -> 129 for the store's own miss, taking every
-#                                                        store as replacing a written line
-# Unit session 20 (2026-12-07, Enaga's tests/apps/memcost, pointer chases, the least of 7 runs, interrupts on):
-#   a load that hits L1D 5.1; a load that misses L2 152.5 (147 more); with a written line replaced 210.3 (58 more,
-#   as before); a store to a line in neither cache 160.9 a store, in a run that found L2 holding only clean lines.
-#   Read again, session 17's store run replaced written lines on 6,144 of its 8,192 stores (the first 2,048
-#   replaced clean ones), so its own miss is about 144 (187.1 less 3/4 of 58). The isolated tests put an L2 store miss at 140 to 160;
-#   129 is kept because Enaga's rings app (8 L2 store misses a frame among other work) matches the unit with it.
-# Not measured: a store that misses L1D and hits L2. UNIT_COSTS charges it nothing.
-UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=0, l2_load_miss=138, l2_store_miss=129, l2_writeback=58)
+# What a miss costs in CPU cycles, measured on a SmplTrek by Enaga's unit sessions 17, 20 and 21 (2026-12-05 to
+# 2026-12-07; session 17's `readings cache`, then tests/apps/memcost; TSCL, the least of several runs). Each cost is
+# the unit's figure less the same loop's cycles in this emulator, which charges no miss: memcost run here reads
+# 5.0 a dependent load, 1.4 an independent one, 1.0 a word store, 1.2 a store a line.
+# Session 22 repeated the DDR figures (147.0, 151.7, 159.1; a writeback 66.7) and the dependent L1D miss (13.0,
+# in a layout three lines a set) and timed stores a line to lines L2 holds, in bursts: 2.2 more a store over 16,
+# 4.5 over 256, 4.6 over 1,024, against 0.2 for stores that hit L1D.
+#   a load that misses L1D, served by L2 (dependent)     18.0 (s17, s21)           -> 13 more
+#     the same, eight in flight                           8.1 (s21)                -> 6.7 more: L2 hits overlap
+#   a load that misses L2, served by DDR (dependent)    143.1, 152.5, 151.5       -> 147 more (s20, s21)
+#     the same, independent                             153.0 (s21)              -> 151 more: L2 misses don't
+#   the same, replacing a written L2 line               200.8, 210.3, 210.0       -> a writeback is 58 more
+#   a store that misses L1D, hitting L2 (word stores)     6.3 (s21)                -> 5.3 more
+#   a store missing both, replacing a clean line        160.9, 161.1 (s20, s21)  -> 160 more
+#   stores missing both, three in four replacing a written line   187.1 (s17)
+# l1d_load_miss is the dependent figure (13), so streaming loads are charged up to twice what they cost. The L2
+# store miss is charged 129 plus a writeback's 58, session 17's sustained 187, because with 160 plus 58 the rings
+# app (a store miss replacing a written line on every ring write) comes out 3.8 points above the unit, while 129
+# brings it within 0.6: a store's writeback seems to overlap the store. A clean replacement is charged 31 too little.
+# The program cache (L1P), sessions 23 and 24: code that misses L1P costs nothing while the misses run in sequence
+# (48 KiB of straight-line code, and 64 small functions one after another called cold, read as here). Calls into 64
+# functions 1 KiB apart that conflict in L1P read 2.9 cycles a step above the packed ones, 11,900 cycles a run of
+# 512 calls; the model counts 506 to 519 more misses out of sequence (l1p_branch_misses) there -> 23 each. Session 25
+# confirmed a cost a call, not a packet: 16.4, 23.2 and 17.2 a call (23.2 above this emulator) for functions of 2, 4
+# and 8 fetch packets. It also called 16 copies of a function sharing one L2 set (every call missing L2, one
+# l1p_l2_branch_misses each here) against the same 16 in different sets: 310.8 a call more -> 311 for a code fetch
+# out of sequence that misses L2, on top of the 23. A code fetch in sequence that misses L2 (l1p_l2_misses less
+# l1p_l2_branch_misses) hasn't been timed and is charged nothing.
+UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=5.3, l2_load_miss=147, l2_store_miss=129, l2_writeback=58,
+                  l1p_branch_miss=23, l1p_l2_branch_miss=311)
 ASSUMED_COSTS = UNIT_COSTS   # the name before the costs were measured
-# Fitted, not measured: the unit's costs plus 5.5 cycles a store that misses L1D and hits L2 and 0.5 a store of
-# any kind, the least-squares fit of what UNIT_COSTS leaves unexplained in Enaga's CAPACITY workload at seven sizes
-# (unit session 20 against this emulator: residual 24,000 to 48,000 cycles a block; with these costs every size is
-# within 1.3% of the unit). Checked on what the fit did not use: CAPACITY's reverb (its send part, 6,238 here,
-# 18,451 on the unit) comes to 17,456 with these costs and 9,654 with UNIT_COSTS; the rings app's two layouts
-# come to 35.9% and 3.9% of the CPU against the unit's 36.2% and 2.8%.
-FITTED_COSTS = dict(UNIT_COSTS, l1d_store_miss=5.5, store=0.5)
+# Fitted, not measured: UNIT_COSTS plus 0.36 cycles a store of any kind. With UNIT_COSTS, Enaga's CAPACITY workload
+# (seven sizes, unit session 20 against this emulator's counts of 2026-12-07) comes out 3.7 to 4.7% below the unit;
+# the program cache accounts for only 0.7 to 1.0 points of that (about 55 L1P misses and 0.5 to 7 code L2 misses
+# out of sequence a block). The rest scales with the loads, the stores and the core's cycles alike, so where it
+# comes from isn't known. The per-store term is one way to carry it; with it every size is within 0.7% of the unit.
+FITTED_COSTS = dict(UNIT_COSTS, store=0.36)
+# The write buffer the cache model simulates (core/cache.h: 7 entries, one drained every 6 cycles, fitted to the
+# session 22 bursts) charged instead of the flat L1D store miss. Not the default: on CAPACITY it comes out 7.7 to
+# 12.9% below the unit (the flat cost: 5.2 to 6.5%), because stores scattered among other work, which never fill
+# the buffer, still cost the unit about as much as a burst. It does better on the rings app's scattered layout.
+BUFFER_COSTS = dict(UNIT_COSTS, l1d_store_miss=0, write_buffer_stall=1)
 
 
 def estimate(counts, costs=UNIT_COSTS):
     """Cycles the misses in `counts` (a row, a function's counts or totals()) would add on the chip, at `costs` a
     miss. The emulator charges none of it: add this to a load it reports to estimate the unit's. An L2 miss is
     also an L1D miss in the counts, and is charged only as the L2 miss. An optional `store` cost is charged for
-    every store (FITTED_COSTS has one)."""
+    every store (FITTED_COSTS has one), `write_buffer_stall` for each cycle of `write_buffer_stalls`
+    (BUFFER_COSTS), and `l1p_branch_miss`, `l1p_l2_miss` and `l1p_l2_branch_miss` for the program cache's counts."""
     l2_loads, l2_stores = counts["l2_load_misses"], counts["l2_store_misses"]
     return ((counts["l1d_load_misses"] - l2_loads) * costs["l1d_load_miss"] +
             (counts["l1d_store_misses"] - l2_stores) * costs["l1d_store_miss"] +
             l2_loads * costs["l2_load_miss"] + l2_stores * costs["l2_store_miss"] + counts["l2_writebacks"] * costs["l2_writeback"] +
-            counts["stores"] * costs.get("store", 0))
+            counts["stores"] * costs.get("store", 0) +
+            counts.get("write_buffer_stalls", 0) * costs.get("write_buffer_stall", 0) +
+            counts.get("l1p_branch_misses", 0) * costs.get("l1p_branch_miss", 0) +
+            counts.get("l1p_l2_misses", 0) * costs.get("l1p_l2_miss", 0) +
+            counts.get("l1p_l2_branch_misses", 0) * costs.get("l1p_l2_branch_miss", 0))
 
 
 def text(stats, table, per=1.0, unit="", top=25, interrupt=None, costs=None):

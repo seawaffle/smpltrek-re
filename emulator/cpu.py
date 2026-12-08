@@ -55,6 +55,7 @@ class CPU:
             "stop_at": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint64]),
             "cache_model": (C.c_int, [C.c_void_p, C.c_uint32]),
             "cache_model_lines": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32, C.POINTER(C.c_uint32), C.c_uint32, C.POINTER(C.c_uint64)]),
+            "cache_write_buffer": (C.c_int, [C.c_void_p, C.c_uint32, C.c_uint32, C.c_uint32]),
             "cache_model_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint32), C.POINTER(C.c_uint32), C.POINTER(C.c_uint64), C.c_uint32, C.POINTER(C.c_uint64)]),
             "watchdog_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "enable_board": (C.c_int, [C.c_void_p]),
@@ -477,7 +478,8 @@ class CPU:
         return dict(depth=fields[0], cycles=list(fields[1:]))
 
     CACHE_COUNTS = ("loads", "stores", "l1d_load_misses", "l1d_store_misses", "l2_load_misses", "l2_store_misses",
-                    "l2_writebacks", "uncached")
+                    "l2_writebacks", "uncached", "write_buffer_stalls", "l1p_misses", "l1p_branch_misses", "l1p_l2_misses",
+                    "l1p_l2_branch_misses")
 
     def cache_model(self, enabled=True):
         """Count data cache hits and misses of the CPU's loads and stores from here on (core/cache.h). Turning it
@@ -485,6 +487,13 @@ class CPU:
         The guest sees no difference and no cycle is charged; the run is slower (no compiled blocks)."""
         self.ensure_open()
         self.checked(self.lib.c6_cache_model(self.handle, bool(enabled)))
+
+    def cache_write_buffer(self, depth=7, drain=6, read_waits=False):
+        """The cache model's write buffer (core/cache.h), an estimate: `depth` entries, one drained every `drain`
+        cycles; with `read_waits` a load that misses L1D waits until it is empty. The waits are counted in
+        `write_buffer_stalls` and charged to no one."""
+        self.ensure_open()
+        self.checked(self.lib.c6_cache_write_buffer(self.handle, depth, drain, bool(read_waits)))
 
     def cache_model_lost(self):
         """Written cache lines the guest dropped with an invalidate that writes nothing back, since the model was
@@ -506,17 +515,18 @@ class CPU:
 
     def cache_model_stats(self):
         """`rows`: one dict per fetch packet address (`pc`) and context (`interrupt`: the CPU interrupt the accesses
-        ran in, the outermost if they nest, or 0 outside any) with the counts in CACHE_COUNTS; `total` their sum."""
+        ran in, the outermost if they nest, or 0 outside any) with the counts in CACHE_COUNTS; `total` their sum.
+        The L1P counts are for the packet whose fetch missed."""
         self.ensure_open()
-        fields = (C.c_uint64 * 4)()
+        fields = (C.c_uint64 * 5)()
         self.checked(self.lib.c6_cache_model_stats(self.handle, None, None, None, 0, fields))
-        count = fields[3]
-        pcs = (C.c_uint32 * max(count, 1))(); contexts = (C.c_uint32 * max(count, 1))(); values = (C.c_uint64 * (8 * max(count, 1)))()
+        count, width = fields[3], len(self.CACHE_COUNTS)
+        pcs = (C.c_uint32 * max(count, 1))(); contexts = (C.c_uint32 * max(count, 1))(); values = (C.c_uint64 * (width * max(count, 1)))()
         self.checked(self.lib.c6_cache_model_stats(self.handle, pcs, contexts, values, count, fields))
-        rows = [dict(zip(self.CACHE_COUNTS, values[index * 8:index * 8 + 8]), pc=pcs[index], interrupt=contexts[index])
+        rows = [dict(zip(self.CACHE_COUNTS, values[index * width:index * width + width]), pc=pcs[index], interrupt=contexts[index])
                 for index in range(count)]
         rows.sort(key=lambda row: (row["pc"], row["interrupt"]))
-        return dict(enabled=bool(fields[0]), l1d_bytes=fields[1], l2_bytes=fields[2], rows=rows,
+        return dict(enabled=bool(fields[0]), l1d_bytes=fields[1], l2_bytes=fields[2], l1p_bytes=fields[4], rows=rows,
                     total={name: sum(row[name] for row in rows) for name in self.CACHE_COUNTS})
 
     def enable_board(self, profile=0):
