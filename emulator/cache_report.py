@@ -76,7 +76,7 @@ def totals(rows, interrupt=None):
 # The program cache (L1P), sessions 23 and 24: code that misses L1P costs nothing while the misses run in sequence
 # (48 KiB of straight-line code, and 64 small functions one after another called cold, read as here). Calls into 64
 # functions 1 KiB apart that conflict in L1P read 2.9 cycles a step above the packed ones, 11,900 cycles a run of
-# 512 calls; the model counts 519 more misses out of sequence (l1p_branch_misses) there -> 23 each. A code fetch
+# 512 calls; the model counts 506 to 519 more misses out of sequence (l1p_branch_misses) there -> 23 each. A code fetch
 # that misses L2 as well (l1p_l2_misses) hasn't been timed and is charged nothing.
 UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=5.3, l2_load_miss=147, l2_store_miss=129, l2_writeback=58,
                   l1p_branch_miss=23)

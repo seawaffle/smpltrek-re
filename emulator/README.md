@@ -1870,9 +1870,9 @@ Two new readings call 64 small functions (4 fetch packets each) 512 times throug
 filled L1P: packed into 8 KiB they read 7.5 cycles a step, as here; each aligned to 1 KiB, so that every call
 misses L1P, they read 10.4. That is 11,900 cycles a run. The cache model, now with L1P, counts 2,048 misses a run
 in the spread functions and 256 in the packed ones, and the packed ones cost nothing: misses that follow on from
-the line before are covered by the fetch. Counting only misses out of sequence, the spread run has 519 more than
-the packed one, so **23 cycles each**, now `l1p_branch_miss` in `UNIT_COSTS`. It fits every program-cache
-reading: `code_large` and a cold `code_compact` have 0 to 2 such misses a call.
+the line before are covered by the fetch. Counting only misses out of sequence, the spread run has 506 to 519 more
+than the packed one, so **23 cycles each**, now `l1p_branch_miss` in `UNIT_COSTS`. It fits every program-cache
+reading: `code_large` and a cold `code_compact` have about one such miss a call.
 
 **It isn't CAPACITY's missing 5%.** CAPACITY's audio interrupt (counted again here on Enaga `9c97b7e`) makes about
 520 L1P misses a block at every size, 55 of them out of sequence, so 1,250 cycles: 0.4 to 0.8 points. The code
@@ -2034,10 +2034,14 @@ channel every 100 ms. Over 400 blocks, with no underrun:
   with a click); the USB send 23 (no host attached); `audio_render_main`'s own code 17,800.
 - A preview from SAMPLE POOL (the file player through the resampler) costs 13,600 a block, 6,900 of it the
   resampler (a 48 kHz file). It was timed with the sequencer stopped: the pool page's preview stopped playback here.
-- `stock_capacity.py heavy --cache` runs the data cache model too: at the unit's costs (`UNIT_COSTS` after session
-  21) the misses in interrupt 5 would add about 88,200 cycles a block, so about 715,000 (72.1%) on average; with
-  `FITTED_COSTS` ("Data cache model" above) about 124,700, so about 751,600 (75.8%). 5,590 stores a block miss L1D
-  and hit L2. (Session 17's costs gave 57,400 and 69%.)
+- `stock_capacity.py heavy --cache` runs the cache model too. At the unit's costs (`UNIT_COSTS` after session 24)
+  the misses in interrupt 5 would add about 117,000 cycles a block, so about 743,900 (75.0%) on average; with
+  `FITTED_COSTS` ("Data cache model" above) about 146,200, so about 773,100 (77.9%). 5,590 stores a block miss L1D
+  and hit L2. Stock's code is much larger than CAPACITY's: 1,832 L1P misses a block, 430 of them out of sequence
+  (9,900 cycles), and its code now displaces data from L2 (271 data L2 load misses a block, 178 before the model
+  had L1P; about 18,900 cycles with the extra store misses and writebacks). 192 code fetches a block miss L2 too
+  and are charged nothing; at an L2 load miss's 147 they would add about 28,200 more (78%). (Before L1P:
+  88,200 and 72.1%; session 17's costs: 57,400 and 69%.)
 - `stock_capacity.py effects` selects each of the 36 rack effects alone on the FUNK drum project (60 blocks each).
   The cost of `process`, cycles a block (min / mean / max):
 
