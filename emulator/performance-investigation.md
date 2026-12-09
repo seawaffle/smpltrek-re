@@ -420,6 +420,8 @@ Two shapes are compiled:
   while the loop counter is not exhausted (or the while-predicate holds), whole iterations run
   in host code; a result that lands in a later iteration is carried in a local. The
   interpreter still runs the first and last iterations, where stages start and drain.
+  (Since 2026-12-09 host code runs them too in counted loops, and loops GCC pipelined with branches
+  are a third shape: "Enaga's load" below.)
 
 The core enters host code only when no device event, held event, interrupt, breakpoint or
 fast-forward recording falls inside it. Host code touches plain RAM only: before a packet that
@@ -595,3 +597,10 @@ its code is unchanged, the ordinary tick after it, and the block's memory helper
   writing guest memory must keep right, so it was not kept.
 - Not tried: joining blocks so that one entry covers more cycles.
 
+### Enaga's load (2026-12-09)
+
+Enaga's audio code is mostly counted SPLOOPs and loops GCC pipelined with overlapping branches, which the
+two shapes above left largely to the interpreter. Its 10x4 CAPACITY load ran at 0.44× with compiled blocks
+and now runs at about 1.0×; stock's multitrack playback went from about 1.9× to 2.1×. What was added, the
+gain of each step, what was dropped and how it was checked: [the WebAssembly spike's notes](wasm/README.md#enagas-load-2026-12-09).
+`tests/test_branch_loop.py` and `tests/test_loop_ramps.py` compare the new shapes with the interpreter.

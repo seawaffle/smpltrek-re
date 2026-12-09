@@ -26,6 +26,7 @@ struct C6BlockContext {
     uint32_t *pc, *idle, *fault_address, *pending_count;
     C6Due *due;
     uint32_t iterations, boundaries; // Loop blocks: iterations allowed, loop boundaries passed.
+    uint64_t lap, goal;  // Counted SPLOOP blocks: iterations begun before this one; the cycle the loop's end may run to, or 0.
     uint32_t history; // SPLOOPW blocks: the loop condition at the start of each of the last 32 cycles.
     uint64_t *held;      // Data of the loads by byte lane, [0] path T1 (side A registers), [1] T2: the reserved-low read option.
     const bool *tsc_running; const uint64_t *tsc_start; // The time stamp counter counts cycles from tsc_start.

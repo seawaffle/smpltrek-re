@@ -307,7 +307,7 @@ makes two DRUM tracks (two kits, each with one of the kit's patterns), an INST a
 step-recorded notes, and an empty LOOP and SHOT track; PROJECT MENU > SAVE writes it. A second
 machine then starts from the saved card, reloads the project and plays six guest seconds. The result
 is compared with `tests/fixtures/stock_multitrack.json`; `--blocks` repeats all of it with compiled
-blocks. Playback runs at 0.5× real time on the interpreter and 1.7× with compiled blocks on this host.
+blocks. Playback runs at 0.5× real time on the interpreter and 2.1× with compiled blocks on this host.
 
 Only the DRUM tracks sound. Under the strict low-memory policy two firmware paths stop, and both
 are firmware logic, not device state:

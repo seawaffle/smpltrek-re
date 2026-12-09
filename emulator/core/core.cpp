@@ -45,6 +45,14 @@ static_assert(sizeof(Page) == sizeof(C6Page) && offsetof(Page, versions) == offs
 // Host code for a straight run of packets; see block.h and Machine::block_plan.
 struct Block {
     uint32_t steady = 0; bool loop = false; // Loop blocks: see Machine::loop_plan.
+    // Branch-loop blocks (Machine::branch_loop_plan): iterations of `period` cycles, entered with
+    // `in_flight` branches to the entry pending, the next due `period` cycles on. 0 for other blocks.
+    uint32_t period = 0, in_flight = 0;
+    bool quiet = false; // Only while fast-forward is off: a landing in it may begin a recording.
+    bool ramp = false; // A counted SPLOOP whose host code can also start at its first iterations.
+    // A branch-loop block's straight block for the same entry (installed as entry | 1), for when the branches in
+    // flight do not fit: the loop's last iteration and the code after it, entered with none.
+    Block *fallback = nullptr;
     C6BlockFunction function = nullptr;
     uint32_t ticks = 0; // Cycles it may advance without the ordinary tick.
     std::vector<std::pair<const uint64_t *, uint64_t>> dependencies;
@@ -66,7 +74,7 @@ struct Micro {
         CMPEQ, CMPGT, CMPLT, CMPGTU, CMPLTU, EXT, EXTU, ADDSCALED, MPY16, MPY32,
         ADDSP, SUBSP, MPYSP, INTSP, INTSPU, SPTRUNC, SPINT, CMPEQSP, CMPGTSP, CMPLTSP,
         LOAD, STORE, BRANCH, BDEC, BPOS, NOP, ADDKPC, MOVLATE, ABSSP, MPY32WIDE, LMBD, ROTL, TSC,
-        DINT, RINT, CSRW, IERW };
+        DINT, RINT, CSRW, IERW, ADDUWIDE };
     Kind kind = SKIP;
     uint8_t dst = 0, high = 0, size = 0, sign = 0, mode = 0, aligned = 0, restore = 0, left = 0, right = 0;
     bool link = false, sets_extra = false;
@@ -182,6 +190,13 @@ struct Recurrence {
     uint32_t anchor = 0, favorite = 0, favorite_failures = 0, fault_address = 0, mismatches = 0;
     uint64_t cycle = 0, packets = 0, period = 0, issued = 0, blocked = 0, interrupts = 0, run_end = 0;
     uint64_t cooldown = 0, backoff = 64;
+    // Recordings in a row that an interrupt ended before any proof, and the wait (packets) once they are many:
+    // a program that never repeats between its interrupts (one that sleeps in IDLE instead of polling) would
+    // otherwise be recording nearly all the time, which keeps compiled blocks out (block_ready).
+    static constexpr uint32_t FRUITLESS = 8;
+    static constexpr uint64_t FRUITLESS_MAX = 1ull << 26;
+    uint32_t fruitless = 0;
+    uint64_t fruitless_backoff = 65536;
     bool tsc_running = false;
     std::array<uint32_t, 96> regs{};
     std::vector<std::pair<uint32_t, uint64_t>> stores;
@@ -338,6 +353,10 @@ public:
     std::unordered_set<uint32_t> breakpoints;
     std::array<uint64_t, 1024> breakpoint_bits{}; // Superset filter for the set above.
     Loop loop, loop_candidate;
+    // prepare_loop's results by SPLOOP address, with the code counters of every packet read (the SPLOOP packet
+    // and the body): a loop entered again is not decoded again unless its code changed.
+    struct PreparedLoop { Loop shape; std::vector<std::pair<const uint64_t *, uint64_t>> dependencies; };
+    std::unordered_map<uint32_t, PreparedLoop> prepared_loops;
     GuestProfile guest_profile;
     CacheModel data_cache;
     // The CPU interrupts under way, outermost first, for the cache model's counts: pushed when one is taken, popped
@@ -361,7 +380,16 @@ public:
     Block *loop_native = nullptr; // Host code for the active loop, chosen when it begins.
     bool blocks_enabled = false, block_heat_enabled = false, block_seek = true;
     bool micro_enabled = true; // Off: every instruction takes the general path (for comparing the two).
-    uint64_t block_entries = 0, block_cycles = 0, block_refusals = 0, block_loop_cycles = 0, breakpoint_epoch = 1;
+    uint64_t block_entries = 0, block_cycles = 0, block_refusals = 0, block_loop_cycles = 0, block_branch_loop_cycles = 0, breakpoint_epoch = 1;
+    // Diagnostics: refused block entries by the first condition that refused them (c6_block_refusals, REFUSAL_*
+    // in core.h), and with heat bit 1 packets the interpreter issued by pc while blocks were on (c6_block_interpreted).
+    std::array<uint64_t, 16> block_refusal_reasons{};
+    std::unordered_map<uint32_t, uint64_t> interpreted_heat, interpreted_loop_heat; // the latter: cycles, by SPLOOP packet
+    bool interpreted_heat_enabled = false;
+    // Entry points reached with their own branches in flight (a loop shorter than a branch): only these are
+    // planned as branch-loop blocks. The kind c6_block_source chose is kept, so the install plans the same.
+    std::unordered_set<uint32_t> branch_loop_seen;
+    std::unordered_map<uint32_t, int> planned_branch_loop; // 0: not one, 1: not overlapped, 2: overlapped
     // Effects of a device event that ran ahead of the CPU, applied when it reaches that cycle.
     uint64_t held_cycle = 0;
     uint32_t held_interrupts = 0;
@@ -856,6 +884,19 @@ public:
         });
         if (found == packet.ops.end()) return true;
         const auto *first = &found->ins;
+        if (auto cached = prepared_loops.find(first->address); cached != prepared_loops.end()) {
+            const auto &deps = cached->second.dependencies;
+            if (std::all_of(deps.begin(), deps.end(), [](const auto &d) { return *d.first == d.second; })) {
+                candidate = cached->second.shape; return true;
+            }
+            prepared_loops.erase(cached);
+        }
+        std::vector<std::pair<const uint64_t *, uint64_t>> deps;
+        auto depend = [&deps](const Packet &read) {
+            for (uint32_t i = 0; i < read.dependency_count; i++)
+                if (std::find(deps.begin(), deps.end(), read.dependencies[i]) == deps.end()) deps.push_back(read.dependencies[i]);
+        };
+        depend(packet);
         candidate.kind = first->opcode; candidate.ii = value(first->operands[0]); candidate.pc = first->address;
         candidate.predicate = first->predicate; candidate.invert = first->invert;
         candidate.nested = candidate.predicate >= 0 && candidate.kind != C6_SPLOOPW;
@@ -869,6 +910,7 @@ public:
                 decode_address = cursor; status = C6_DECODE; return false;
             }
             const auto &body = *decoded;
+            depend(body);
             LoopRow row{offset, 0, {}};
             bool kernel = false;
             uint32_t length = 1;
@@ -901,7 +943,9 @@ public:
             offset += length; cursor = body.next;
             if (kernel) {
                 candidate.length = offset; candidate.boundary = ((offset + candidate.ii - 1) / candidate.ii) * candidate.ii;
-                candidate.after = cursor; return true;
+                candidate.after = cursor;
+                prepared_loops[first->address] = {candidate, std::move(deps)};
+                return true;
             }
         }
         throw std::runtime_error("SPLOOP body has no SPKERNEL within 1024 packets");
@@ -1181,6 +1225,10 @@ public:
             }
             break;
         case C6_LMBD: ok = binary(Micro::LMBD); break;
+        // Two words into a 40-bit pair: the high word is the carry.
+        case C6_ADDU:
+            if (ins.count == 3 && op.source[0] && op.source[1] && pair_dst(2)) { ok = true; m.kind = Micro::ADDUWIDE; m.a = op.source[0]; m.b = op.source[1]; }
+            break;
         case C6_MVD: ok = unary(Micro::MOVLATE); break;
         case C6_ROTL: ok = binary(Micro::ROTL); break;
         case C6_DINT: ok = ins.count == 0; m.kind = Micro::DINT; break;
@@ -1271,18 +1319,32 @@ public:
         return ok;
     }
     // Whether nothing but the block's own packets can happen during its static ticks.
+    // The order and numbers are core.h's C6_REFUSAL_*.
+    // Diagnostics, with interpreted heat on: refused entries by pc and reason (pc << 5 | reason).
+    std::unordered_map<uint64_t, uint64_t> refused_at;
+    void refused(unsigned reason) {
+        block_refusals++; block_refusal_reasons[reason]++;
+        if (interpreted_heat_enabled) [[unlikely]] refused_at[uint64_t(pc) << 5 | reason]++;
+    }
+    [[gnu::cold, gnu::noinline]] void refusal_reason(const Block &block, uint64_t end) {
+        unsigned reason = cycles + block.ticks + 1 > end ? 0 : cycles + block.ticks >= board.next_event() ? 1 :
+            held_cycle && cycles + block.ticks >= held_cycle ? 2 : !branches.empty() ? 3 : !pending.empty() ? 4 :
+            !late.empty() ? 5 : !irq_writes.empty() ? 6 : loop_active ? 7 : !draining.empty() ? 8 : recur.recording ? 9 :
+            board.pending_interrupts ? 10 : sat_due ? 11 : exception_ready() ? 12 : 13;
+        block_refusals--; refused(reason);
+    }
     bool block_ready(Block &block, uint64_t end) {
         if (cycles + block.ticks + 1 > end || cycles + block.ticks >= board.next_event() ||
             (held_cycle && cycles + block.ticks >= held_cycle) || !branches.empty() || !pending.empty() ||
             !late.empty() || !irq_writes.empty() || loop_active || !draining.empty() || recur.recording ||
             board.pending_interrupts || sat_due || exception_ready() ||
-            ((regs[65] & regs[66] & 0xfff0) && (regs[64] & 1) && (regs[65] & 2))) { block_refusals++; return false; }
+            ((regs[65] & regs[66] & 0xfff0) && (regs[64] & 1) && (regs[65] & 2))) { block_refusals++; refusal_reason(block, end); return false; }
         if (block.breakpoint_epoch != breakpoint_epoch) {
             block.breakpoint_epoch = breakpoint_epoch;
             block.breakpoint_free = std::none_of(block.later_packets.begin(), block.later_packets.end(),
                                                  [this](uint32_t at) { return breakpoints.contains(at); });
         }
-        if (!block.breakpoint_free) { block_refusals++; return false; }
+        if (!block.breakpoint_free) { refused(14); return false; }
         for (const auto &[counter, value] : block.dependencies)
             if (*counter != value) { block.function = nullptr; return false; } // Its code changed.
         return true;
@@ -1318,8 +1380,35 @@ public:
     static std::string block_text(const char *format, auto... values) {
         char buffer[512]; std::snprintf(buffer, sizeof buffer, format, values...); return std::string(buffer);
     }
+    // A loop block's source: `setup` then `body` with the guest registers it names (R[n]) in host locals, so
+    // that the host compiler can keep them in registers across its stores to guest memory. Every exit in
+    // `body` goes to `out`, which writes back those it changes. Results issued before the block (all landed
+    // within its first cycles) are delivered to R, so the locals are written back and read again around that.
+    static std::string loop_source(uint32_t entry, const std::string &setup, const std::string &body) {
+        std::array<bool, 96> used{}, written{};
+        std::string code; code.reserve(body.size());
+        for (size_t at = 0; at < body.size();) {
+            size_t next = body.find("R[", at);
+            if (next == std::string::npos) { code.append(body, at); break; }
+            size_t close = body.find(']', next);
+            uint32_t reg = uint32_t(std::stoul(body.substr(next + 2, close - next - 2)));
+            used.at(reg) = true; written.at(reg) |= body.compare(close + 1, 3, " = ") == 0;
+            code.append(body, at, next - at); code += "g" + std::to_string(reg); at = close + 1;
+        }
+        std::string load, save, declare;
+        for (uint32_t reg = 0; reg < used.size(); reg++) {
+            if (used[reg]) { declare += block_text("uint32_t g%u = R[%u];\n", reg, reg); load += block_text("g%u = R[%u]; ", reg, reg); }
+            if (written[reg]) save += block_text("R[%u] = g%u; ", reg, reg);
+        }
+        return block_text("extern \"C\" bool c6blk_%08x(C6BlockContext *c) {\n", entry) +
+            "uint32_t *const R = c->regs; uint64_t C0 = *c->cycles, packets = 0; bool slow = false; (void)slow; uint64_t LL[2] = {c->held[0], c->held[1]}; (void)LL;\n"
+            "bool awaited = *c->pending_count != 0;\n"
+            "#undef C6B_AWAITED\n#define C6B_AWAITED(at) if (awaited) [[unlikely]] { " + save + "c6b_deliver(c, at); awaited = *c->pending_count != 0; " + load + "}\n" +
+            declare + setup + code + "out: " + save + "\nreturn false;\n}\n";
+    }
     // Adds one Micro form issued at `step`; false if it has no host form here.
-    bool block_op(const Op &op, uint32_t step, uint32_t next, uint32_t &ids, BlockCode &code) {
+    // With `guard`, it has an effect only where that host expression holds.
+    bool block_op(const Op &op, uint32_t step, uint32_t next, uint32_t &ids, BlockCode &code, const std::string &guard = "") {
         auto text = [](const char *format, auto... values) { return block_text(format, values...); };
         auto is_register = [&](const uint32_t *p) { return p >= regs.data() && p < regs.data() + regs.size(); };
         auto src = [&](const uint32_t *p) {
@@ -1387,6 +1476,9 @@ public:
                 later(4, m.high, "uint32_t((" + x + " * " + y + ") >> 32)", "h"); break;
             }
             case Micro::LMBD: now(m.dst, "c6b_lmbd(" + A + ", " + B + ")"); break;
+            case Micro::ADDUWIDE:
+                now(m.dst, A + " + " + B);
+                now(m.high, "uint32_t(uint64_t(" + A + ") + " + B + " > 0xffffffffull)", "h"); break;
             case Micro::MOVLATE: later(4, m.dst, A); break;
             case Micro::ROTL: later(2, m.dst, "std::rotl(" + A + ", int(" + B + " & 31))"); break;
             // The four below as in issue_general. The last three can make a pending interrupt deliverable.
@@ -1459,8 +1551,9 @@ public:
             default: return false;
             }
             if (!work.empty()) {
+                if (!guard.empty()) code.compute += "if (" + guard + ") ";
                 if (conditional) code.compute += text("if ((R[%u] != 0) != %s) { %s}\n", unsigned(op.predicate - regs.data()), op.ins.invert ? "true" : "false", work.c_str());
-                else code.compute += work + "\n";
+                else code.compute += guard.empty() ? work + "\n" : "{ " + work + "}\n";
             }
         return true;
     }
@@ -1470,7 +1563,7 @@ public:
     // the ordinary queues. Returns false if the first packet cannot be compiled.
     // `continuation` is the next PC when the block ended only for length.
     static constexpr uint32_t BLOCK_STEPS = 48;
-    bool block_plan(uint32_t entry, Block &block, std::string *source, uint32_t &continuation) {
+    bool block_plan(uint32_t entry, Block &block, std::string *source, uint32_t &continuation, uint32_t name = 0) {
         std::vector<BlockResult> results; std::vector<BlockJump> jumps;
         std::string declarations, body;
         uint32_t step = 0, at = entry, issued = 0, fault = entry, ids = 0;
@@ -1538,15 +1631,16 @@ public:
         }
         if (!issued) return false;
         if (!ended) body += leave(step, 0, at, false);
-        if (source) *source = text("extern \"C\" bool c6blk_%08x(C6BlockContext *c) {\n", entry) +
+        if (source) *source = text("extern \"C\" bool c6blk_%08x(C6BlockContext *c) {\n", name ? name : entry) +
             "uint32_t *const R = c->regs; const uint64_t C0 = *c->cycles; bool slow = false; (void)slow; uint64_t LL[2] = {c->held[0], c->held[1]}; (void)LL;\n" + declarations + body + "}\n";
         return true;
     }
     // Plans host code for whole iterations of the SPLOOP or SPLOOPD whose control packet is
     // at `entry`, once every stage of the body is running (`block.steady` cycles after the
     // loop starts) and while the loop counter is not exhausted. A result still in flight at
-    // the end of an iteration is carried in a local to the iteration where it lands. The
-    // interpreter runs the first and last iterations, where stages come and go.
+    // the end of an iteration is carried in a local to the iteration where it lands. A
+    // counted loop's host code (`block.ramp`) also runs its first iterations and its end, where stages
+    // come and go, in a guarded copy of the body; a while-loop's leaves those to the interpreter.
     bool loop_plan(uint32_t entry, Block &block, std::string *source) {
         const Packet *packet = fetch(entry);
         if (!packet || !packet->executable || !valid(*packet) || !packet->loop_control) return false;
@@ -1580,10 +1674,12 @@ public:
         std::vector<BlockResult> results;
         std::vector<uint32_t> issue_phase; // of each result
         std::string declarations;
+        std::unordered_map<const Op *, uint32_t> op_ids;
         for (uint32_t phase = 0; phase < ii; phase++) {
             BlockCode &code = phases[phase];
             for (const auto &row : shape.rows) if (row.phase == phase) for (const Op &op : row.instructions) {
                 if ((op.ins.reserved & 255) & row.mask) continue; // Masked: first iteration only.
+                op_ids[&op] = ids;
                 if (!op.fast || !block_op(op, phase, 0, ids, code)) {
                     block_reason = "no host form for loop instruction at " + hex(op.ins.address) + " (opcode " + std::to_string(op.ins.opcode) + ")";
                     return false;
@@ -1596,26 +1692,89 @@ public:
             declarations += code.fresh_declarations;
         }
         if (!issued) return false;
+        // The same iterations with every instruction guarded by its stage, for a counted loop's ends: the
+        // first iterations (iteration `lap - stage` has begun) and those still running once no more begin
+        // (it is below `started`). Results keep the names they have in the steady code; the masked
+        // instructions, which only the first iteration issues, add their own at the end of `results`.
+        const size_t steady_results = results.size();
+        std::vector<BlockCode> ramps(while_loop ? 0 : ii);
+        uint32_t ramp_laps = steady / ii;
+        bool ramp = !while_loop && !shape.nested;
+        for (uint32_t phase = 0; phase < ii && ramp; phase++) {
+            BlockCode &code = ramps[phase];
+            code.compute = "bool any = false;\n";
+            for (const auto &row : shape.rows) if (row.phase == phase) for (const Op &op : row.instructions) {
+                const bool masked = (op.ins.reserved & 255) & row.mask;
+                const std::string guard = masked ? text("lap == %u", row.stage) : text("lap >= %u && lap - %u < started", row.stage, row.stage);
+                uint32_t id = masked ? ids++ : op_ids[&op];
+                BlockCode one;
+                if (!op.fast || !block_op(op, phase, 0, id, one, guard) || one.branch_ops || one.branch_packet || one.extra ||
+                    one.unmasks || one.timed) { ramp = false; break; }
+                code.compute += one.compute + text("if (%s) { any = true; fault = 0x%08xu; }\n", guard.c_str(), one.fault);
+                code.stores += one.stores; code.commits += one.commits; code.memory |= one.memory;
+                if (!masked) continue;
+                declarations += one.fresh_declarations;
+                for (const auto &r : one.fresh) {
+                    results.push_back(r); issue_phase.push_back(phase);
+                    ramp_laps = std::max(ramp_laps, row.stage + r.land / ii + 1); // landed before the steady code
+                }
+            }
+        }
+        if (!ramp) { results.resize(steady_results); issue_phase.resize(steady_results); }
         auto carried = [&](const std::string &name, uint32_t lap) { return lap ? name + "_" + std::to_string(lap) : name; };
         for (const auto &r : results) for (uint32_t lap = 1; lap <= r.land / ii; lap++)
             declarations += text("uint32_t %s = 0; bool %s = false;\n", carried(r.value, lap).c_str(), carried(r.flag, lap).c_str());
         // Leaves before the issue of cycle `step` of the current iteration.
         // `sampled`: the condition history already holds the cycle being left, which the
         // interpreter will sample again.
-        auto leave = [&](uint32_t step, bool sampled = false) {
-            uint32_t count = 0, fault = last_fault;
-            for (uint32_t phase = 0; phase < step; phase++) if (phases[phase].fault) { count++; fault = phases[phase].fault; }
-            std::string out = text("{ *c->cycles = C0 + %u; *c->packets += packets + %u; *c->fault_address = 0x%08xu; c->boundaries = done;", step, count, fault);
+        // `ramping`: from the guarded code, which counts its packets as it goes.
+        auto leave = [&](uint32_t step, bool sampled = false, bool ramping = false) {
+            uint32_t count = 0; std::string fault = "fault";
+            for (uint32_t phase = 0; phase < step && !ramping; phase++) if (phases[phase].fault) { count++; fault = text("0x%08xu", phases[phase].fault); }
+            std::string out = text("{ *c->cycles = C0 + %u; *c->packets += packets + %u; *c->fault_address = %s; c->boundaries = done;", step, count, fault.c_str());
             if (while_loop) out += sampled ? " c->history = history >> 1;" : " c->history = history;";
-            for (size_t index = 0; index < results.size(); index++) for (uint32_t lap = 0; lap <= results[index].land / ii; lap++) {
+            for (size_t index = 0; index < (ramping ? results.size() : steady_results); index++) for (uint32_t lap = 0; lap <= results[index].land / ii; lap++) {
                 const auto &r = results[index];
                 // The cycle being left has computed its results; the interpreter issues it again.
                 if (r.land - lap * ii < step || (!lap && issue_phase[index] >= step)) continue;
                 out += text(" if (%s) c6b_push(c, C0 + %u, %u, %s);", carried(r.flag, lap).c_str(), r.land - lap * ii + 1, r.reg, carried(r.value, lap).c_str());
             }
-            return out + " return false; }\n";
+            return out + " goto out; }\n";
+        };
+        auto land = [&](uint32_t phase, size_t count) {
+            std::string out;
+            for (size_t index = 0; index < count; index++) if (const auto &r = results[index]; r.land % ii == phase)
+                out += text("if (%s) R[%u] = %s;\n", carried(r.flag, r.land / ii).c_str(), r.reg, carried(r.value, r.land / ii).c_str());
+            return out;
+        };
+        auto carry = [&](size_t count) {
+            std::string out;
+            for (size_t index = 0; index < count; index++) {
+                const auto &r = results[index];
+                for (uint32_t lap = r.land / ii; lap; lap--)
+                    out += text("%s = %s; %s = %s; ", carried(r.value, lap).c_str(), carried(r.value, lap - 1).c_str(),
+                                carried(r.flag, lap).c_str(), carried(r.flag, lap - 1).c_str());
+                out += r.flag + " = false;\n";
+            }
+            return out;
         };
         std::string body = "for (;;) {\n";
+        // No more iterations may begin here. With `goal` the loop's end may run too: up to that cycle the
+        // guarded code issues what is still running, and the interpreter takes over there.
+        const std::string last = "if (!goal) " + leave(0, false, true) + "ramp = tail = true; stop = goal; started = lap = c->lap + c->iterations; ";
+        if (ramp) {
+            body += "if (ramp) {\n";
+            for (uint32_t phase = 0; phase < ii; phase++) {
+                const BlockCode &code = ramps[phase];
+                body += text("// guarded cycle %u of %u\n{\nif (C0 + %u >= stop) ", phase, ii, phase) + leave(phase, false, true) + code.compute;
+                if (code.memory) body += "if (slow) " + leave(phase, true, true) + "c->held[0] = LL[0]; c->held[1] = LL[1];\n";
+                if (!phase) body += "if (!tail) done++;\n";
+                body += "packets += any;\n" + code.stores + code.commits +
+                    text("C6B_AWAITED(C0 + %u)\n", phase + 1) + land(phase, results.size()) + "}\n";
+            }
+            body += carry(results.size()) + text("C0 += %u; lap++;\nif (!tail) { if (!--left) { ", ii) + last +
+                text("} else if (lap >= %u) ramp = false; }\ncontinue;\n}\n", ramp_laps);
+        }
         // A while-loop's condition is recorded every cycle and judged at each boundary on its value
         // 4 cycles earlier (SPRUFE8B 7.10.2); the interpreter ends the loop.
         const std::string condition = while_loop ? text("((R[%u] != 0) != %s)", unsigned(shape.predicate), shape.invert ? "true" : "false") : "";
@@ -1627,28 +1786,172 @@ public:
             body += code.compute;
             if (code.memory) body += "if (slow) " + leave(phase, true) + "c->held[0] = LL[0]; c->held[1] = LL[1];\n";
             if (!phase) body += "done++;\n";
-            body += code.stores + code.commits + text("if (*c->pending_count) c6b_deliver(c, C0 + %u);\n", phase + 1);
-            for (const auto &r : results) if (r.land % ii == phase)
-                body += text("if (%s) R[%u] = %s;\n", carried(r.flag, r.land / ii).c_str(), r.reg, carried(r.value, r.land / ii).c_str());
+            body += code.stores + code.commits + text("C6B_AWAITED(C0 + %u)\n", phase + 1);
+            body += land(phase, steady_results) + "}\n";
+        }
+        body += carry(steady_results) + text("C0 += %u; packets += %u; fault = 0x%08xu;\nif (!--left) { ", ii, issued, last_fault) +
+            (ramp ? last : leave(0)) + "}\n}\n";
+        block.ticks = ii; block.steady = steady; block.loop = true; block.ramp = ramp;
+        if (source) *source = loop_source(entry,
+            "uint32_t left = c->iterations, done = 0, fault = *c->fault_address;\n" +
+            (ramp ? text("uint64_t lap = c->lap, started = UINT64_MAX, stop = UINT64_MAX; const uint64_t goal = c->goal; bool ramp = lap < %u, tail = false;\n", steady / ii) : "") +
+            (while_loop ? "uint32_t history = c->history;\n" : "") + declarations, body);
+        return true;
+    }
+    // Plans host code for whole iterations of a loop whose branch back to `entry` lands at an
+    // iteration's start. The body is the packets on the fall-through path from `entry`, one cycle
+    // each, with one branch to `entry` at step `s`; it lands at the start of the iteration `m` =
+    // (s + 6) / period later.
+    // - `overlapped` (an entry reached with its own branches in flight): `m` >= 2, a
+    //   software-pipelined loop shorter than a branch, as compilers write one without SPLOOP. `m` - 1
+    //   branches are in flight whenever an iteration starts, and while every iteration takes its
+    //   branch one always is, which holds interrupts back (interruptible() wants none). The host
+    //   code runs on until the budget or an iteration that does not take its branch, then leaves
+    //   at the start of the next iteration, which the interpreter runs, the branches still in
+    //   flight back in the queue.
+    // - otherwise `m` = 1: the branch lands just as the body ends. Between iterations nothing is in
+    //   flight, so an interrupt could be taken there, but none can become deliverable while the host
+    //   code runs (no device event falls inside, none is held, and a body that writes CSR or IER is
+    //   not planned), so branch_loop_ready's check at entry covers every iteration. An iteration that
+    //   does not take its branch leaves at the packet after the body.
+    bool branch_loop_plan(uint32_t entry, Block &block, std::string *source, bool overlapped) {
+        auto text = [](const char *format, auto... values) { return block_text(format, values...); };
+        block.dependencies.clear(); block.later_packets.clear();
+        std::vector<BlockCode> phases;
+        std::vector<uint32_t> addresses;
+        uint32_t ids = 0, at = entry, branch_step = UINT32_MAX, period = 0;
+        for (uint32_t step = 0; step < BLOCK_STEPS && !period; step++) {
+            const Packet *packet = fetch(at);
+            if (!packet || !packet->executable || !valid(*packet) || packet->loop_control || packet->reload_control ||
+                !(packet->fast || packet->nop_cycles == 1) || packet->nop_cycles > 1) return false;
+            BlockCode code;
+            for (const Op &op : packet->ops) {
+                if (packet->nop_cycles) break;
+                if (op.micro.kind == Micro::BDEC || op.micro.kind == Micro::BPOS) return false;
+                if (!block_op(op, step, packet->next, ids, code)) return false;
+                if (op.micro.kind == Micro::BRANCH && !(op.flags & (Op::LOOP | Op::UNSUPPORTED))) {
+                    const Micro &m = op.micro;
+                    bool constant = m.a && !(m.a >= regs.data() && m.a < regs.data() + regs.size());
+                    if (!constant || *m.a != entry || m.link || m.restore || m.sets_extra) return false;
+                }
+            }
+            if (!packet->nop_cycles) {
+                uint32_t total = 1 + (packet->protected_load && code.load_present ? std::max(code.extra, 4u) : code.extra);
+                if (total != 1 || code.unmasks || code.timed || code.branch_ops > 1) return false;
+                code.fault = packet->ops.empty() ? at : code.fault;
+            } else code.fault = packet->ops.front().ins.address;
+            if (code.branch_ops) {
+                if (branch_step != UINT32_MAX || code.fresh_jumps.size() != 1) return false;
+                branch_step = step;
+            } else if (code.branch_packet) return false;
+            for (uint32_t i = 0; i < packet->dependency_count; i++)
+                if (std::find(block.dependencies.begin(), block.dependencies.end(), packet->dependencies[i]) == block.dependencies.end())
+                    block.dependencies.push_back(packet->dependencies[i]);
+            if (step) block.later_packets.push_back(at);
+            phases.push_back(std::move(code)); addresses.push_back(at);
+            at = packet->next;
+            // The shortest period in which the branch lands on an iteration's start, overlapped or not.
+            if (branch_step != UINT32_MAX && step + 1 > branch_step && (branch_step + 6) % (step + 1) == 0 &&
+                ((branch_step + 6) / (step + 1) >= 2) == overlapped)
+                period = step + 1;
+        }
+        const uint32_t after = at;
+        if (!period) return false;
+        const uint32_t P = period, s = branch_step, m = (s + 6) / P;
+        const std::string jumped = phases[s].fresh_jumps.front().taken;
+        std::vector<BlockResult> results;
+        std::vector<uint32_t> issue_phase;
+        std::string declarations;
+        for (uint32_t phase = 0; phase < P; phase++) {
+            results.insert(results.end(), phases[phase].fresh.begin(), phases[phase].fresh.end());
+            issue_phase.resize(results.size(), phase);
+            declarations += phases[phase].fresh_declarations;
+        }
+        auto carried = [&](const std::string &name, uint32_t lap) { return lap ? name + "_" + std::to_string(lap) : name; };
+        for (const auto &r : results) for (uint32_t lap = 1; lap <= r.land / P; lap++)
+            declarations += text("uint32_t %s = 0; bool %s = false;\n", carried(r.value, lap).c_str(), carried(r.flag, lap).c_str());
+        // Leaves before the issue of cycle `step` of the current iteration (0: at its start, the
+        // previous iteration's branch taken or not as `taken` says).
+        auto leave = [&](uint32_t step, const std::string &taken) {
+            uint32_t count = step, fault = step ? phases[step - 1].fault : phases[P - 1].fault;
+            std::string out = text("{ *c->cycles = C0 + %u; *c->packets += packets + %u; *c->fault_address = 0x%08xu; *c->idle = 0;",
+                                   step, count, fault);
+            // Not overlapped, an iteration that did not take its branch goes on after the body.
+            out += m == 1 && !step ? text(" *c->pc = %s ? 0x%08xu : 0x%08xu;", taken.c_str(), entry, after) : text(" *c->pc = 0x%08xu;", addresses[step]);
+            // The last branch packet issued: this iteration's if past it, else the previous one's.
+            out += step > s ? text(" *c->interrupt_blocked_until = C0 + %u;", s + 6) : text(" *c->interrupt_blocked_until = C0 + %u - %u;", s + 6, P);
+            // In flight: the branches of the m - 1 iterations before this one (the newest as `taken` says
+            // at a start), and this one's if issued.
+            for (uint32_t k = 1; k < m; k++) {
+                std::string cond = (!step && k == 1) ? "if (" + taken + ") " : std::string();
+                out += text(" %sc->branch(c->machine, C0 + %u, 0x%08xu, 0);", cond.c_str(), (m - k) * P, entry);
+            }
+            if (step > s) out += text(" if (%s) c->branch(c->machine, C0 + %u, 0x%08xu, 0);", jumped.c_str(), s + 6, entry);
+            for (size_t index = 0; index < results.size(); index++) for (uint32_t lap = 0; lap <= results[index].land / P; lap++) {
+                const auto &r = results[index];
+                if (r.land - lap * P < step || (!lap && issue_phase[index] >= step)) continue;
+                out += text(" if (%s) c6b_push(c, C0 + %u, %u, %s);", carried(r.flag, lap).c_str(), r.land - lap * P + 1, r.reg, carried(r.value, lap).c_str());
+            }
+            return out + " goto out; }\n";
+        };
+        std::string body = "for (;;) {\n";
+        for (uint32_t phase = 0; phase < P; phase++) {
+            const BlockCode &code = phases[phase];
+            body += text("// cycle %u of %u: packet 0x%08x\n{\n", phase, P, addresses[phase]);
+            body += code.compute;
+            if (code.memory) body += "if (slow) " + leave(phase, "true") + "c->held[0] = LL[0]; c->held[1] = LL[1];\n";
+            body += code.stores + code.commits + text("C6B_AWAITED(C0 + %u)\n", phase + 1);
+            for (const auto &r : results) if (r.land % P == phase)
+                body += text("if (%s) R[%u] = %s;\n", carried(r.flag, r.land / P).c_str(), r.reg, carried(r.value, r.land / P).c_str());
             body += "}\n";
         }
+        body += "const bool taken = " + jumped + "; " + jumped + " = false;\n";
         for (const auto &r : results) {
-            for (uint32_t lap = r.land / ii; lap; lap--)
+            for (uint32_t lap = r.land / P; lap; lap--)
                 body += text("%s = %s; %s = %s; ", carried(r.value, lap).c_str(), carried(r.value, lap - 1).c_str(),
                              carried(r.flag, lap).c_str(), carried(r.flag, lap - 1).c_str());
             body += r.flag + " = false;\n";
         }
-        body += text("C0 += %u; packets += %u;\nif (!--left) break;\n}\n", ii, issued) + leave(0);
-        block.ticks = ii; block.steady = steady; block.loop = true;
-        if (source) *source = text("extern \"C\" bool c6blk_%08x(C6BlockContext *c) {\n", entry) +
-            "uint32_t *const R = c->regs; uint64_t C0 = *c->cycles, packets = 0; bool slow = false; (void)slow; uint64_t LL[2] = {c->held[0], c->held[1]}; (void)LL;\n"
-            "uint32_t left = c->iterations, done = 0;\n" + (while_loop ? "uint32_t history = c->history;\n" : "") + declarations + body + "}\n";
+        body += text("C0 += %u; packets += %u;\nif (!taken || !--left) ", P, P) + leave(0, "taken") + "}\n";
+        block.ticks = P; block.period = P; block.in_flight = m - 1;
+        // A landing with nothing in flight may begin a fast-forward recording (recurrence()), unless a
+        // result is always in flight across it.
+        block.quiet = m == 1 && std::none_of(results.begin(), results.end(), [P](const BlockResult &r) { return r.valid.empty() && r.land >= P; });
+        if (source) *source = loop_source(entry, "uint32_t left = c->iterations;\n" + declarations, body);
         return true;
+    }
+    // How many iterations a branch-loop block may run now (0: none): the branches in flight must
+    // be exactly those of its steady state, and every iteration must end before the next event.
+    uint32_t branch_loop_ready(Block &block, uint64_t end) {
+        bool steady = branches.size() == block.in_flight;
+        for (size_t i = 0; steady && i < branches.size(); i++)
+            steady = branches[i].target == pc && !branches[i].restore && branches[i].due == cycles + (i + 1) * block.period;
+        unsigned reason = !steady ? 15 : idle ? 0 : !pending.empty() ? 4 : !late.empty() ? 5 : !irq_writes.empty() ? 6 :
+            loop_active || reload_pending || loop.reload ? 7 : !draining.empty() ? 8 :
+            recur.recording || (recur.proven && interrupt_count != recur.interrupts) || (block.quiet && recur.active) ? 9 :
+            board.pending_interrupts ? 10 : sat_due ? 11 : exception_ready() || interrupt_due ? 12 :
+            !block.in_flight && (regs[65] & regs[66] & 0xfff0) && (regs[64] & 1) && (regs[65] & 2) ? 13 : gated || stop_on_return ? 2 : 16;
+        if (reason != 16) { refused(reason); return 0; }
+        uint64_t limit = std::min(end, board.next_event());
+        if (held_cycle) limit = std::min(limit, held_cycle);
+        if (limit <= cycles + block.period + 1) { refused(1); return 0; }
+        for (const auto &[counter, value] : block.dependencies)
+            if (*counter != value) { block.function = nullptr; return 0; } // Its code changed.
+        return uint32_t(std::min<uint64_t>((limit - 1 - cycles) / block.period, 1u << 30));
+    }
+    // A counted loop's first iterations that begin without a test of ILC (advance_loop).
+    uint64_t loop_untested() const { return loop.kind == C6_SPLOOPD ? 3 / loop.ii + 1 : 1; }
+    // When program fetch resumes in a counted loop that stopped at `term` with `started` iterations begun.
+    uint64_t loop_post(uint64_t term, uint64_t started, uint64_t boundary) const {
+        uint64_t last = std::max((started - 1) * loop.ii + loop.length, boundary);
+        return std::min(last, std::max(term, boundary) + loop.delay);
     }
     // How many whole iterations of the active loop its host code may run now; 0 for none.
     uint32_t loop_ready(Block &block, uint64_t end) {
         const bool while_loop = loop.kind == C6_SPLOOPW;
-        if (loop.nested || cycles < loop.start + block.steady || loop.term >= 0 || (!while_loop && !loop.ilc) || loop.stopping || idle || loop.loading_only ||
+        // Before `steady`, only host code that can start there, and not for a loop that came back from its
+        // buffer: its masked instructions do not run again.
+        if (loop.nested || cycles < loop.start + (block.ramp && !loop.reloaded ? 0 : block.steady) || loop.term >= 0 || loop.stopping || idle || loop.loading_only ||
             (cycles - loop.start) % loop.ii || !branches.empty() || !pending.empty() || !late.empty() ||
             !irq_writes.empty() || !draining.empty() || recur.recording || board.pending_interrupts ||
             exception_ready() ||
@@ -1658,7 +1961,16 @@ public:
         if (limit <= cycles + 1) return 0;
         for (const auto &[counter, value] : block.dependencies)
             if (*counter != value) { block.function = nullptr; loop_native = nullptr; return 0; } // Its code changed.
-        return uint32_t(std::min<uint64_t>({(limit - 1 - cycles) / loop.ii, while_loop ? UINT32_MAX : loop.ilc, 1u << 30}));
+        const uint64_t lap = (cycles - loop.start) / loop.ii, untested = loop_untested();
+        const uint64_t fit = (limit - 1 - cycles) / loop.ii;
+        // The iterations that may begin: each takes one from ILC except the untested first ones.
+        const uint64_t count = while_loop ? UINT32_MAX : loop.ilc + (untested > lap ? untested - lap : 0);
+        block_context.lap = lap; block_context.goal = 0;
+        if (block.ramp && count <= fit && count <= 1u << 30) {
+            uint64_t goal = loop.start + loop_post((lap + count) * loop.ii, lap + count, loop.boundary);
+            if (goal < limit) block_context.goal = goal;
+        }
+        return uint32_t(std::min<uint64_t>({fit, count, 1u << 30}));
     }
     // Chooses the host code, if any, for the loop that has just begun at control packet `at`.
     void loop_bind(uint32_t at) {
@@ -1742,6 +2054,10 @@ public:
                 while (v < 32 && ((y >> (31 - v)) & 1) != x) v++;
                 now[immediates++] = {m.dst, v}; break;
             case Micro::MOVLATE: later[results++] = {cycles + 4, m.dst, *m.a}; break;
+            case Micro::ADDUWIDE: {
+                uint64_t sum = uint64_t(*m.a) + *m.b;
+                now[immediates++] = {m.dst, uint32_t(sum)}; now[immediates++] = {m.high, uint32_t(sum >> 32)}; break;
+            }
             case Micro::ROTL: later[results++] = {cycles + 2, m.dst, std::rotl(*m.a, int(*m.b & 31))}; break;
             case Micro::DINT:
                 now[immediates++] = {72, (regs[72] & ~3u) | ((regs[64] & 1u) << 1)};
@@ -2671,6 +2987,7 @@ public:
                 r.constant = !r.varying; r.steady_cleared = r.cleared;
                 r.period = cycles - r.cycle; r.issued = packets - r.packets;
                 r.favorite = r.anchor; r.favorite_failures = 0; r.backoff = 64;
+                r.fruitless = 0; r.fruitless_backoff = 65536;
             }
             if (same && r.proven) {
                 for (;;) {
@@ -2694,9 +3011,18 @@ public:
             bool retry = !expired; // The state or RAM moved on: measure the next period from here.
             bool interrupted = interrupt_count != r.interrupts;
             r.stop();
-            if (retry) again = true;
-            else if (!interrupted) {
-                // An interrupt says nothing about the anchor. Anything else counts against it.
+            // Many recordings in a row with no proof between, however they ended, hold off every attempt for a
+            // while (Recurrence::fruitless), retries included.
+            bool fruitless = ++r.fruitless >= Recurrence::FRUITLESS;
+            if (fruitless) {
+                r.cooldown = std::max(r.cooldown, packets + r.fruitless_backoff);
+                r.fruitless_backoff = std::min(r.fruitless_backoff * 2, Recurrence::FRUITLESS_MAX);
+            }
+            if (retry) again = !fruitless;
+            else if (interrupted) {
+                // An interrupt says nothing about the anchor.
+            } else {
+                // Anything else counts against the anchor.
                 r.abandoned++;
                 if (r.anchor == r.favorite && ++r.favorite_failures >= 4) r.favorite = 0;
                 r.cooldown = packets + r.backoff; r.backoff = std::min<uint64_t>(r.backoff * 2, 262144);
@@ -2868,14 +3194,23 @@ public:
                 uint64_t before = cycles;
                 block_context.iterations = count; block_context.boundaries = 0; block_context.history = loop.history;
                 loop_native->function(&block_context);
-                if (loop.kind != C6_SPLOOPW) loop.ilc -= block_context.boundaries;
-                else loop.history = block_context.history;
-                loop.started += block_context.boundaries;
+                const uint64_t begun = block_context.boundaries, lap = (before - loop.start) / loop.ii;
+                if (loop.kind != C6_SPLOOPW) {
+                    uint64_t untested = loop_untested();
+                    loop.ilc -= uint32_t(begun - std::min(begun, untested > lap ? untested - lap : 0));
+                    // Past the boundary where no iteration began: the loop has stopped, as advance_loop records it.
+                    const uint64_t stopped = (lap + count) * loop.ii;
+                    if (block_context.goal && begun == count && cycles > loop.start + stopped) loop.term = int64_t(stopped);
+                } else loop.history = block_context.history;
+                loop.started += begun - (begun && !lap); // The first is counted when the loop begins.
                 block_entries++; block_cycles += cycles - before; block_loop_cycles += cycles - before;
                 if (cycles != before) continue;
-                loop_native = nullptr; // It refused its first cycle: interpret this loop.
+                // It refused its first cycle: interpret this loop. In its first iterations that may only be a
+                // page not accessed directly before, which the interpreter's access sets up: try again after.
+                if (cycles >= loop.start + loop_native->steady) loop_native = nullptr;
             }
             if (loop_active && cycles >= loop.start && advance_loop()) {
+                if (interpreted_heat_enabled) [[unlikely]] interpreted_loop_heat[loop.pc]++;
                 if constexpr (Profile) {
                     guest_profile.loop_cycles++;
                     if (packets != previous_packets) guest_profile.packet(loop.pc, true);
@@ -2889,15 +3224,37 @@ public:
                     return status = C6_BREAKPOINT;
                 if constexpr (!Profile) if (blocks_enabled) {
                     const auto &slot = block_slots[block_slot(pc)];
-                    if (slot.block && slot.pc == pc && slot.block->function && block_ready(*slot.block, end)) {
+                    Block *found = slot.block && slot.pc == pc && slot.block->function ? slot.block : nullptr, *straight = nullptr;
+                    if (found && found->period) {
+                        if (uint32_t count = branch_loop_ready(*found, end)) {
+                            uint64_t before = cycles;
+                            block_context.iterations = count;
+                            branches.clear(); // The block's from here; it gives back those still in flight.
+                            found->function(&block_context);
+                            block_entries++; block_cycles += cycles - before; block_branch_loop_cycles += cycles - before; block_seek = true;
+                            if (cycles != before) continue;
+                        } else if (found->fallback && found->fallback->function && block_ready(*found->fallback, end)) {
+                            straight = found->fallback;
+                        } else if (block_heat_enabled && block_seek && branches.empty() && !(found->fallback && found->fallback->function)) {
+                            block_heat[pc | 1]++; block_seek = false; // Its straight block: see Block::fallback.
+                        }
+                    } else if (found && block_ready(*found, end)) {
+                        straight = found;
+                    } else if (block_heat_enabled && block_seek &&
+                               std::all_of(branches.begin(), branches.end(), [this](const Branch &b) { return b.target == pc; })) {
+                        block_heat[pc]++; block_seek = false; // A landing, or a loop's start with its own branches in flight.
+                        if (!branches.empty()) branch_loop_seen.insert(pc);
+                    }
+                    if (straight) {
                         uint64_t before = cycles;
-                        bool ordinary_tick = slot.block->function(&block_context);
+                        bool ordinary_tick = straight->function(&block_context);
                         block_entries++; block_cycles += cycles - before; block_seek = true;
                         if (ordinary_tick) { tick(); if (status == C6_RETURNED) break; continue; }
                         if (cycles != before) continue;
                         // The block refused its first packet: interpret it.
-                    } else if (block_heat_enabled && block_seek && branches.empty()) { block_heat[pc]++; block_seek = false; }
+                    }
                 }
+                if (interpreted_heat_enabled) [[unlikely]] interpreted_heat[pc]++;
                 const auto *decoded = fetch(pc);
                 if (data_cache.enabled && decoded) [[unlikely]] data_cache.fetch(pc, decoded->next, interrupt_context());
                 if (!decoded || !decoded->executable) {
@@ -3643,7 +4000,7 @@ int c6_cache_model_lines(void *handle, uint32_t kind, uint32_t begin, uint32_t e
 int c6_blocks(void *handle, uint32_t enabled, uint32_t heat) {
     auto m = static_cast<Machine *>(handle);
     return guarded(m, [&] {
-        m->block_bind(); m->block_heat_enabled = heat != 0;
+        m->block_bind(); m->block_heat_enabled = heat & 1; m->interpreted_heat_enabled = heat & 2;
         // While the cache model runs the blocks stay off, and the request takes effect when it stops.
         (m->data_cache.enabled ? m->cache_blocks : m->blocks_enabled) = enabled != 0;
     });
@@ -3658,13 +4015,55 @@ int c6_block_hot(void *handle, uint32_t *pcs, uint64_t *counts, uint32_t capacit
         for (uint32_t i = 0; i < *count; i++) { pcs[i] = rows[i].second; counts[i] = rows[i].first; }
     });
 }
+int c6_block_interpreted(void *handle, uint32_t *pcs, uint64_t *counts, uint32_t capacity, uint32_t *count) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] {
+        std::vector<std::pair<uint64_t, uint32_t>> rows;
+        for (const auto &[pc, heat] : m->interpreted_heat) rows.push_back({heat, pc});
+        std::sort(rows.rbegin(), rows.rend());
+        *count = uint32_t(std::min<size_t>(rows.size(), capacity));
+        for (uint32_t i = 0; i < *count; i++) { pcs[i] = rows[i].second; counts[i] = rows[i].first; }
+    });
+}
+int c6_block_interpreted_loops(void *handle, uint32_t *pcs, uint64_t *counts, uint32_t capacity, uint32_t *count) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] {
+        std::vector<std::pair<uint64_t, uint32_t>> rows;
+        for (const auto &[pc, heat] : m->interpreted_loop_heat) rows.push_back({heat, pc});
+        std::sort(rows.rbegin(), rows.rend());
+        *count = uint32_t(std::min<size_t>(rows.size(), capacity));
+        for (uint32_t i = 0; i < *count; i++) { pcs[i] = rows[i].second; counts[i] = rows[i].first; }
+    });
+}
+int c6_block_refused_at(void *handle, uint64_t *keys, uint64_t *counts, uint32_t capacity, uint32_t *count) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] {
+        std::vector<std::pair<uint64_t, uint64_t>> rows;
+        for (const auto &[key, heat] : m->refused_at) rows.push_back({heat, key});
+        std::sort(rows.rbegin(), rows.rend());
+        *count = uint32_t(std::min<size_t>(rows.size(), capacity));
+        for (uint32_t i = 0; i < *count; i++) { keys[i] = rows[i].second; counts[i] = rows[i].first; }
+    });
+}
+int c6_block_refusals(void *handle, uint64_t *fields) {
+    auto m = static_cast<Machine *>(handle);
+    return guarded(m, [&] { std::copy(m->block_refusal_reasons.begin(), m->block_refusal_reasons.end(), fields); });
+}
 int c6_block_source(void *handle, uint32_t pc, char *buffer, uint32_t capacity, uint32_t *fields) {
     auto m = static_cast<Machine *>(handle);
     return guarded(m, [&] {
         Block block; std::string source; uint32_t continuation = 0;
         fields[0] = fields[1] = fields[2] = 0;
         m->block_reason = "not straight fast code at " + hex(pc);
-        if (!m->block_plan(pc, block, &source, continuation) && !m->loop_plan(pc, block, &source)) {
+        bool planned;
+        if (pc & 1) planned = m->block_plan(pc & ~1u, block, &source, continuation, pc); // a branch loop's fallback
+        else {
+            bool overlapped = m->branch_loop_seen.contains(pc);
+            bool branch_loop = m->branch_loop_plan(pc, block, &source, overlapped);
+            m->planned_branch_loop[pc] = branch_loop ? 1 + overlapped : 0;
+            planned = branch_loop || m->block_plan(pc, block, &source, continuation) || m->loop_plan(pc, block, &source);
+        }
+        if (!planned) {
             std::snprintf(buffer, capacity, "%s", m->block_reason.c_str()); // The reason, for diagnosis.
             return;
         }
@@ -3677,12 +4076,22 @@ int c6_block_install(void *handle, uint32_t pc, void *function) {
     auto m = static_cast<Machine *>(handle);
     return guarded(m, [&] {
         Block block; uint32_t continuation = 0;
-        if (!m->block_plan(pc, block, nullptr, continuation) && !m->loop_plan(pc, block, nullptr))
+        auto planned = m->planned_branch_loop.find(pc);
+        if (pc & 1) {
+            if (!m->block_plan(pc & ~1u, block, nullptr, continuation, pc)) throw std::runtime_error("block cannot be planned at " + hex(pc));
+        } else if (planned != m->planned_branch_loop.end() && planned->second) {
+            if (!m->branch_loop_plan(pc, block, nullptr, planned->second == 2)) throw std::runtime_error("branch loop cannot be planned at " + hex(pc));
+        } else if (!m->block_plan(pc, block, nullptr, continuation) && !m->loop_plan(pc, block, nullptr))
             throw std::runtime_error("block cannot be planned at " + hex(pc));
         block.function = reinterpret_cast<C6BlockFunction>(function);
         m->loop_native = nullptr; // It may point at the entry replaced here.
         auto &stored = m->blocks[pc] = std::move(block);
-        if (!stored.loop) m->block_slots[Machine::block_slot(pc)] = {pc, &stored};
+        if (pc & 1) {   // a fallback: linked from its branch loop, in no slot of its own
+            if (auto loop = m->blocks.find(pc & ~1u); loop != m->blocks.end() && loop->second.period) loop->second.fallback = &stored;
+        } else {
+            if (stored.period) if (auto fallback = m->blocks.find(pc | 1); fallback != m->blocks.end()) stored.fallback = &fallback->second;
+            if (!stored.loop) m->block_slots[Machine::block_slot(pc)] = {pc, &stored};
+        }
     });
 }
 int c6_block_stats(void *handle, uint64_t *fields) {
@@ -3690,6 +4099,7 @@ int c6_block_stats(void *handle, uint64_t *fields) {
     return guarded(m, [&] {
         fields[0] = m->blocks_enabled; fields[1] = m->blocks.size(); fields[2] = m->block_entries;
         fields[3] = m->block_cycles; fields[4] = m->block_refusals; fields[5] = m->block_loop_cycles;
+        fields[6] = m->block_branch_loop_cycles;
     });
 }
 int c6_fast_forward_stats(void *handle, uint64_t *fields) {
