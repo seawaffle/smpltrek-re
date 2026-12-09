@@ -15,3 +15,5 @@ __pycache__/
 *.pyc
 node_modules/
 *:Zone.Identifier
+# Generated from a call trace by emulator/wasm/build.sh
+/emulator/wasm/dispatch.inc

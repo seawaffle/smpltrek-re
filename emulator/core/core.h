@@ -253,8 +253,26 @@ int c6_blocks(void *machine, uint32_t enabled, uint32_t heat);
 int c6_block_hot(void *machine, uint32_t *pcs, uint64_t *counts, uint32_t capacity, uint32_t *count);
 int c6_block_source(void *machine, uint32_t pc, char *buffer, uint32_t capacity, uint32_t *fields);
 int c6_block_install(void *machine, uint32_t pc, void *function);
-/* fields[5]: enabled, installed blocks, entries, cycles advanced in blocks, refused entries. */
+/* fields[7]: enabled, installed blocks, entries, cycles advanced in blocks, refused entries, cycles in SPLOOP
+   blocks, cycles in branch-loop blocks. */
 int c6_block_stats(void *machine, uint64_t *fields);
+/* Diagnostics. c6_blocks' heat bit 1 also counts, by pc, the packets the interpreter issues while blocks are on
+   (c6_block_interpreted, hottest first). fields[16]: refused block entries by the first condition that refused
+   them: C6_REFUSAL_BUDGET, the next device EVENT, a HELD event, BRANCHES in flight, PENDING (overflowed) delayed
+   writes, LATE double-precision reads, IRQ_WRITES, a LOOP active, loop buffers DRAINING, fast-forward RECORDING,
+   pending INTERRUPTS from devices, a SATURATION flag due, an EXCEPTION ready, an enabled INTERRUPT_PENDING,
+   a BREAKPOINT in the block, a BRANCH_LOOP block whose branches in flight or state did not fit. */
+enum c6_refusal { C6_REFUSAL_BUDGET, C6_REFUSAL_EVENT, C6_REFUSAL_HELD, C6_REFUSAL_BRANCHES, C6_REFUSAL_PENDING,
+                  C6_REFUSAL_LATE, C6_REFUSAL_IRQ_WRITES, C6_REFUSAL_LOOP, C6_REFUSAL_DRAINING, C6_REFUSAL_RECORDING,
+                  C6_REFUSAL_INTERRUPTS, C6_REFUSAL_SATURATION, C6_REFUSAL_EXCEPTION, C6_REFUSAL_INTERRUPT_PENDING,
+                  C6_REFUSAL_BREAKPOINT, C6_REFUSAL_BRANCH_LOOP };
+int c6_block_refusals(void *machine, uint64_t *fields);
+int c6_block_interpreted(void *machine, uint32_t *pcs, uint64_t *counts, uint32_t capacity, uint32_t *count);
+/* The same for the cycles the interpreter spent in SPLOOP loops (advance_loop), by the loop's SPLOOP packet. */
+int c6_block_interpreted_loops(void *machine, uint32_t *pcs, uint64_t *counts, uint32_t capacity, uint32_t *count);
+/* Refused block entries by pc and reason, as keys pc << 5 | C6_REFUSAL_*, most first; counted while
+   interpreted heat is on. */
+int c6_block_refused_at(void *machine, uint64_t *keys, uint64_t *counts, uint32_t capacity, uint32_t *count);
 /* fields[9]: enabled, skips, skipped cycles, skipped packets, snapshots, abandoned snapshots,
    proofs, device events run ahead, of which held back for the CPU. */
 int c6_fast_forward_stats(void *machine, uint64_t *fields);

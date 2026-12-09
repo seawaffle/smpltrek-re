@@ -588,7 +588,9 @@ class Core(unittest.TestCase):
                 ("smpyh .M1 a0,a1,a2", 1, 0xfffe0000, 0x00030000, (0xfffffff4,)),           # -2 x 3, doubled (no example)
                 ("sadd .L1 a0,a1,a2", 0, 0x5a2e51a3, 0x012a3fa2, (0x5b589145,)),
                 ("ssub .L1 a0,a1,a2", 0, 0x436771f2, 0x5a2e51a3, (0xe939204f,)),
-                ("shl .S1 a0,a1,a3:a2", 0, 0x87654321, 12, (0x54321000, 0x00000076))):       # 32 bits in, 40 out
+                ("shl .S1 a0,a1,a3:a2", 0, 0x87654321, 12, (0x54321000, 0x00000076)),        # 32 bits in, 40 out
+                ("addu .L1 a0,a1,a3:a2", 0, 0xfffffffe, 0x00000005, (0x00000003, 0x00000001)), # the carry in a3
+                ("addu .L1 a0,a1,a3:a2", 0, 0x7fffffff, 0x00000001, (0x80000000, 0x00000000))):
             wait = [f"nop {slots - 1}"] if slots > 1 else []
             late = ["mv .L2X a2,b5"] if slots else []
             program = self.serial([text, *wait, *late, "mv .L2X a2,b6", "nop 1", "mvc .S2 csr,b7"])

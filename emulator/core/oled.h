@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 
 // Protocol profile for the documented stock B3/81/A0/AF initialization and raw frame stream.
 // Controller identity and additional command dialects remain unverified.
