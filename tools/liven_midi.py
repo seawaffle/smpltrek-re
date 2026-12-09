@@ -22,13 +22,19 @@ unless --device says otherwise, and only after typing YES. Category 0x60 (backup
 declared length and end CRC must verify (kind constant for Bass&Beats kind 6, plain CRC-32 otherwise).
 Category 0x7F (firmware update): refused unless --update and an explicit --gap-ms (take it from the official
 update guide); the container must hold only a system (mmtd) image, no pmtd/BOOT/MCU, with +0x0C == 0 and
-family word = device. Files named *DO_NOT_EXECUTE* get a warning to cancel at the end of RCV. Anything else is
-refused. --dry-run runs every check and opens no port.
+family word = device, and both CRCs must verify with the Bass&Beats seeds. Official files pause 60 ms after each
+message (the MIDI-OX setting in Sonicware's Lofi-12 v2.1 update guide). Anything else is refused.
+
+The plan's deliberately wrong files (P1, P2, P3, P5 of liven_probes.py) are sent only with --probe RECIPE.json: the
+file must be the recipe's output by SHA-256, and the recipe must replay from the official source. The probe's
+expected result is printed, and these four must always be cancelled at the end of RCV, never executed.
+--dry-run runs every check and opens no port.
 
 Exit codes: 0 = done / complete capture, 1 = refused, cancelled or incomplete capture, 2 = error.
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path, PureWindowsPath
 import struct
@@ -43,6 +49,7 @@ import sonicware_integrity as integrity  # noqa: E402
 
 HEADER = bytes([0xF0, 0x00, 0x48, 0x04, 0x00, 0x00])
 BACKUP, UPDATE = 0x60, 0x7F
+OFFICIAL_1_1_27 = "6a6c384e4b17a1f7c096190777d8c05124231150f6e00a4c2beb25dd11c73e0a"
 MIDI_BYTES_PER_SECOND = 3125
 KIND6_MAGIC = 0x6BF095E0     # Bass&Beats kind 6 (liven_backup.py)
 DEFAULT_WINPY = "/mnt/c/Python313/python.exe"
@@ -77,11 +84,13 @@ def reexec_on_windows(args, argv):
         print(f"error: Windows Python not found at {winpy} (set LIVEN_WINPY)", file=sys.stderr)
         return 2
     converted = list(argv)
-    for attr in ("output", "file"):
+    for attr in ("output", "file", "probe"):
         value = getattr(args, attr, None)
         if value is not None:
-            at = next(i for i, a in enumerate(converted) if not a.startswith("-") and Path(a) == Path(value))
-            converted[at] = to_windows_path(value)
+            flag = f"--{attr}="
+            at = next(i for i, a in enumerate(converted)
+                      if a.startswith(flag) or (not a.startswith("-") and Path(a) == Path(value)))
+            converted[at] = (flag if converted[at].startswith(flag) else "") + to_windows_path(value)
     script = to_windows_path(Path(__file__))
     return subprocess.run([winpy, "-B", script, *converted]).returncode
 
@@ -108,6 +117,7 @@ def describe_backup(messages):
     require(commands[0] == 1 and commands[-1] == 3 and set(commands[1:-1]) <= {2},
             "backup framing is not begin, data..., end")
     kind, length = struct.unpack("<II", integrity.unpack7(messages[0][9:-1])[:8])
+    require(kind != 15, "kind 15 is a flash dump (liven_dump.py), not a backup: never send it to a unit")
     data = b"".join(integrity.unpack7(m[9:-1]) for m in messages[1:-1])
     crc = struct.unpack("<I", integrity.unpack7(messages[-1][9:-1])[:4])[0]
     require(len(data) == length, f"declared length {length:#x} but {len(data):#x} data bytes")
@@ -119,26 +129,45 @@ def describe_backup(messages):
     return f"backup/content transfer: kind {kind}, {length:,} data bytes, end CRC verifies ({rule})"
 
 
-def describe_update(raw, device):
+def describe_update(raw, device, probe=None):
     container = integrity.unwrap_sysex(raw)
     tags = [image.tag for image in integrity.parse(container)]
     require(tags == ["cmtd", "mmtd"], f"container holds {tags[1:]}; only a system (mmtd) image may be sent")
     require(integrity.word(container, 12) == 0, "container +0x0C is not 0 (skip-version bit): refused")
-    require(integrity.word(container, 16) == device, "container family word differs from the device byte")
+    if probe is None:
+        require(integrity.word(container, 16) == device, "container family word differs from the device byte")
     try:
         sealed = all(a == b for _, a, b in integrity.verify(container, "livenbnb", provisional=True))
-    except Exception:   # noqa: BLE001 -- informational only
+    except ValueError:
         sealed = False
-    return (f"firmware update: system image only, {len(container):,}-byte container; CRCs "
+    require(sealed or probe is not None, "container CRCs do not verify with the Bass&Beats seeds (a probe needs --probe)")
+    official = hashlib.sha256(raw).hexdigest() == OFFICIAL_1_1_27
+    return (f"{'OFFICIAL Bass&Beats 1.1.27' if official else 'MODIFIED firmware, NOT an official release'}\n          "
+            f"firmware update: system image only, {len(container):,}-byte container; CRCs "
             f"{'verify' if sealed else 'DO NOT verify'} with the (provisional) Bass&Beats seeds")
 
 
-def check_send(path, sha256, device, update, gap_ms):
+def load_probe(recipe, raw):
+    """The recipe of a deliberately wrong probe file, checked against the file and the official source."""
+    import liven_probes
+    data = json.loads(Path(recipe).read_text())
+    require(data.get("probe") in ("P1", "P2", "P3", "P5"), "--probe is only for the recipes of P1, P2, P3 and P5")
+    try:
+        liven_probes.check(data, raw)
+    except ValueError as error:
+        raise Refused(f"the file does not match its recipe: {error}") from error
+    return data
+
+
+def check_send(path, sha256, device, update, gap_ms, probe=None):
     raw = Path(path).read_bytes()
     actual = hashlib.sha256(raw).hexdigest()
     require(sha256.lower() == actual, f"SHA-256 mismatch: file is {actual}")
     messages = split_strict(raw)
     require(all(m[:6] == HEADER for m in messages), "not every message is Sonicware SysEx (F0 00 48 04 00 00)")
+    recipe = load_probe(probe, raw) if probe is not None else None
+    if recipe is not None:
+        device = recipe["device"]
     devices, categories = {m[6] for m in messages}, {m[7] for m in messages}
     require(devices == {device}, f"device byte(s) {sorted(devices)}; this session sends only to device {device}")
     require(len(categories) == 1, f"mixed categories {sorted(categories)}")
@@ -149,7 +178,9 @@ def check_send(path, sha256, device, update, gap_ms):
     elif category == UPDATE:
         require(update, "this is a firmware update (category 0x7F): pass --update to send one")
         require(gap_ms is not None, "firmware updates need an explicit --gap-ms from the official update guide")
-        summary = describe_update(raw, device)
+        summary = describe_update(raw, device, recipe)
+        if recipe is not None:
+            summary += f"\nProbe   : {recipe['probe']}: {recipe['purpose']}\nExpected: {recipe['expected']}"
         gap = gap_ms
     else:
         raise Refused(f"category {category:#x} is neither a backup (0x60) nor an update (0x7F)")
@@ -241,13 +272,13 @@ def cmd_capture(args):
 
 def cmd_send(args):
     raw, messages, summary, gap, seconds, category = check_send(
-        args.file, args.sha256, args.device, args.update, args.gap_ms)
+        args.file, args.sha256, args.device, args.update, args.gap_ms, args.probe)
     name = Path(args.file).name
     print(f"File    : {name}, {len(raw):,} bytes, {len(messages)} messages, device {args.device}")
     print(f"Content : {summary}")
     print(f"Timing  : {gap} ms between messages, about {seconds / 60:.1f} minutes")
-    if "DO_NOT_EXECUTE" in name.upper():
-        print("WARNING : this file must NEVER be executed. Cancel at the end of RCV.")
+    if "DO_NOT_EXECUTE" in name.upper() or args.probe is not None:
+        print("WARNING : this file must NEVER be executed. Press CLR at the end of RCV, whatever the display says.")
     if category == UPDATE:
         print("Update  : the unit must be in update mode; read the LEDs at the end of RCV and cancel "
               "unless this step of the plan says execute. Never interrupt power or MIDI during a write.")
@@ -290,6 +321,7 @@ def build_parser():
     sub.add_argument("--device", type=int, default=4, help="device byte the file must carry (default 4, Bass&Beats)")
     sub.add_argument("--update", action="store_true", help="allow a firmware update (category 0x7F)")
     sub.add_argument("--gap-ms", type=float, help="pause between messages (default 100 for backups)")
+    sub.add_argument("--probe", type=Path, metavar="RECIPE", help="the recipe of a deliberately wrong probe file")
     sub.add_argument("--dry-run", action="store_true", help="run all checks, open no port")
     sub.add_argument("--yes", action="store_true", help="skip the YES prompt")
     return parser

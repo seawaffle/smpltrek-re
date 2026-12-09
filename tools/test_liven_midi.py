@@ -73,6 +73,32 @@ class SendChecks(unittest.TestCase):
         self.assertIn("system image only", summary)
         self.assertIn("verify with the (provisional)", summary)
 
+    @unittest.skipUnless(BNB_SYX.exists(), "official Bass&Beats .syx not present")
+    def test_wrong_files_need_their_own_recipe(self):
+        import json
+        import liven_probes
+        built = {}
+        for probe in ("P1", "P2", "P3", "P4", "P5"):
+            syx, recipe = liven_probes.build(probe)
+            built[probe] = (self.put(f"{probe}.syx", syx), sha(syx),
+                            self.put(f"{probe}.json", json.dumps(recipe).encode()))
+        for probe in ("P1", "P2", "P3", "P5"):
+            path, digest, recipe = built[probe]
+            with self.subTest(probe=probe):
+                with self.assertRaises(lm.Refused):
+                    lm.check_send(path, digest, 4, True, 60)
+                with self.assertRaises(lm.Refused):                     # another probe's recipe
+                    lm.check_send(path, digest, 4, True, 60, built["P1" if probe != "P1" else "P2"][2])
+                self.assertIn("Expected: ", lm.check_send(path, digest, 4, True, 60, recipe)[2])
+        path, digest, recipe = built["P4"]
+        summary = lm.check_send(path, digest, 4, True, 60)[2]   # P4 is a valid image: no recipe
+        self.assertIn("CRCs verify with", summary)
+        self.assertIn("NOT an official release", summary)
+        official = BNB_SYX.read_bytes()
+        self.assertIn("OFFICIAL Bass&Beats 1.1.27", lm.check_send(BNB_SYX, sha(official), 4, True, 60)[2])
+        with self.assertRaises(lm.Refused):
+            lm.check_send(path, digest, 4, True, 60, recipe)
+
     @unittest.skipUnless(L8_PRESET_SYX.exists(), "8bit 3.0.76 .syx not present")
     def test_preset_bundled_update_refused(self):
         raw = L8_PRESET_SYX.read_bytes()
