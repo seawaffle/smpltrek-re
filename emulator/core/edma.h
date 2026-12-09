@@ -2,12 +2,15 @@
 #define SMPLTREK_EMULATOR_EDMA_H
 #include <array>
 #include <cstdint>
-#include <unordered_map>
 #include <functional>
 
 // C6748 CC0 configuration and A/AB-synchronized increment-address transfers.
 class Edma {
-    std::unordered_map<uint32_t, uint32_t> registers{{0x620, 0x1010}}; // QWMTHRA resets to 0x1010 (SPRUH79C 16.4)
+    // By offset, below the shadow regions and PaRAM: an array, as every audio sample's events look at several.
+    struct Registers {
+        std::array<uint32_t, 0x1098 / 4> words{};
+        uint32_t &operator[](uint32_t offset) { return words.at(offset / 4); }
+    } registers;
     std::array<std::array<uint32_t, 8>, 128> params{};
     uint32_t manual = 0;
     bool irq_high = false;
@@ -17,6 +20,7 @@ class Edma {
     void refresh_interrupt(bool force = false);
     void transfer(unsigned channel);
 public:
+    Edma() { registers[0x620] = 0x1010; } // QWMTHRA resets to 0x1010 (SPRUH79C 16.4)
     std::function<void(uint32_t, uint32_t, uint32_t)> copy;
     std::function<void()> interrupt;
     std::function<void(unsigned)> completed; // a channel's PaRAM set ran out (CCNT reached 0)
