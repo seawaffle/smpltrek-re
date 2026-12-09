@@ -418,7 +418,12 @@ Static reading for the Liven Bass&Beats palette-swap test plan (Phase 0). Tools:
 **Backup (EXPT, kind 6).** The export reads `0x5AA000` bytes from flash `0xA56000` (`0xC13E3474`-`0xC13E3494`,
 read request `0xC13DB2E0`) and then takes the kind constant (read), so a backup is flash `0xA56000`-`0x1000000`.
 `kind_magic` `0xC13F87CC` (table `0xC14AFC2C`): kinds 0-6 = `D88DE58D`, `C21F0EB2`, `462CC587`, `7A0B05A5`,
-`52ACA4D5`, `E70DB8B1`, `6BF095E0`; kind length `0xC13F8BEC` gives `0x5AA000` for kind 6 (read). 8bit 3.0.76's
+`52ACA4D5`, `E70DB8B1`, `6BF095E0`; kind length `0xC13F8BEC` gives `0x5AA000` for kind 6 (read).
+**Confirmed on a unit (2026-12-07):** two EXPT captures from a Bass&Beats 1.1.27 over USB MIDI
+(`tools/liven_midi.py capture`) are byte-identical: 7,070,513 bytes, 28,284 messages, declared length `0x5AA000`,
+end CRC = zlib CRC-32 of the data seeded with the CRC of `6BF095E0` (passes; capture SHA-256 `261e680a...153e`,
+data `d0341b49...8cf4`). The data holds no `cmtd`/`mmtd`/`pmtd` tag and no AIS header, as the range implies;
+only 9 of its 1,450 4 KiB sectors are erased. 8bit 3.0.76's
 kinds 0-4 for comparison: `366F01E3`, `A9D34B2B` (corrected 2026-12-07 from a mis-transcribed `A9D44B2B`; `0xC0544ABC`, and the CRC of
 Sonicware's 8bit drum-sound files), `B4A1ED69`, `D41C9992`, `DFAD0BCC` (read, `0xC0544A6C`).
 
