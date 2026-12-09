@@ -67,6 +67,10 @@ class CPU:
             "block_source": (C.c_int, [C.c_void_p, C.c_uint32, C.c_char_p, C.c_uint32, C.POINTER(C.c_uint32)]),
             "block_install": (C.c_int, [C.c_void_p, C.c_uint32, C.c_void_p]),
             "block_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
+            "block_refusals": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
+            "block_interpreted": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint32), C.POINTER(C.c_uint64), C.c_uint32, C.POINTER(C.c_uint32)]),
+            "block_interpreted_loops": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint32), C.POINTER(C.c_uint64), C.c_uint32, C.POINTER(C.c_uint32)]),
+            "block_refused_at": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64), C.POINTER(C.c_uint64), C.c_uint32, C.POINTER(C.c_uint32)]),
             "reserved_low_writes": (C.c_int, [C.c_void_p, C.c_uint32]),
             "reserved_low_stats": (C.c_int, [C.c_void_p, C.POINTER(C.c_uint64)]),
             "reserved_low_reads": (C.c_int, [C.c_void_p, C.c_uint32]),
@@ -349,10 +353,11 @@ class CPU:
         self.ensure_open()
         self.checked(self.lib.c6_micro(self.handle, bool(enabled)))
 
-    def blocks(self, enabled=True, heat=False):
-        """Experimental compiled blocks; `heat` counts candidate entry points. See blocks.py."""
+    def blocks(self, enabled=True, heat=False, interpreted=False):
+        """Experimental compiled blocks; `heat` counts candidate entry points, `interpreted` the packets the
+        interpreter still issues (block_interpreted; slow, for diagnosis). See blocks.py."""
         self.ensure_open()
-        self.checked(self.lib.c6_blocks(self.handle, bool(enabled), bool(heat)))
+        self.checked(self.lib.c6_blocks(self.handle, bool(enabled), bool(heat) | bool(interpreted) << 1))
 
     def block_hot(self, capacity=65536):
         self.ensure_open()
@@ -379,9 +384,37 @@ class CPU:
 
     def block_state(self):
         self.ensure_open()
-        fields = (C.c_uint64 * 6)()
+        fields = (C.c_uint64 * 7)()
         self.checked(self.lib.c6_block_stats(self.handle, fields))
-        return dict(zip(("enabled", "installed", "entries", "block_cycles", "refused_entries", "loop_cycles"), fields))
+        return dict(zip(("enabled", "installed", "entries", "block_cycles", "refused_entries", "loop_cycles",
+                         "branch_loop_cycles"), fields))
+
+    REFUSALS = ("budget", "event", "held", "branches", "pending", "late", "irq_writes", "loop", "draining",
+                "recording", "interrupts", "saturation", "exception", "interrupt_pending", "breakpoint", "branch_loop")
+
+    def block_refusals(self):
+        """Refused block entries by the first condition that refused them (core.h's C6_REFUSAL_*)."""
+        self.ensure_open()
+        fields = (C.c_uint64 * 16)()
+        self.checked(self.lib.c6_block_refusals(self.handle, fields))
+        return dict(zip(self.REFUSALS, fields))
+
+    def block_interpreted(self, capacity=65536, loops=False):
+        """[(pc, packets)] the interpreter issued while blocks were on, hottest first: counted only after
+        blocks(True, interpreted=True). With `loops`, [(SPLOOP packet's pc, cycles)] it spent in SPLOOP loops."""
+        self.ensure_open()
+        pcs, counts, count = (C.c_uint32 * capacity)(), (C.c_uint64 * capacity)(), C.c_uint32()
+        function = self.lib.c6_block_interpreted_loops if loops else self.lib.c6_block_interpreted
+        self.checked(function(self.handle, pcs, counts, capacity, C.byref(count)))
+        return [(pcs[i], counts[i]) for i in range(count.value)]
+
+    def block_refused_at(self, capacity=4096):
+        """[(pc, reason, entries)] of refused block entries, most first: counted only after
+        blocks(True, interpreted=True)."""
+        self.ensure_open()
+        keys, counts, count = (C.c_uint64 * capacity)(), (C.c_uint64 * capacity)(), C.c_uint32()
+        self.checked(self.lib.c6_block_refused_at(self.handle, keys, counts, capacity, C.byref(count)))
+        return [(int(keys[i] >> 5), self.REFUSALS[keys[i] & 31], counts[i]) for i in range(count.value)]
 
     def profile_guest(self, sample_period=1009):
         """Start a fresh observation window; zero freezes the current window."""
