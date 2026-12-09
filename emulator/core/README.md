@@ -287,7 +287,9 @@ documented stock B3/81/A0/AF stream and captures raw frame bytes. Its controller
 commands remain unverified. SPI delay counters, parity,
 LSB-first and interrupt dispatch are incomplete.
 
-SPI0 connects two independent 16 MiB NOR profiles, initially erased (`0xff`). Commands `03/05/06/04`
+SPIBUF keeps the last received word after it is read, with RXEMPTY set; the Liven apps' ADC routine relies on it.
+
+SPI0 (SPI1 chip select 0 on the Liven board, profile 3) connects two independent 16 MiB NOR profiles, initially erased (`0xff`). Commands `03/05/06/04`
 provide sequential reads, status, WREN and WRDI; `02/20/52/D8` provide page programming and aligned
 4/32/64 KiB erases. Mutations begin at CS release, require WEL, expose WIP, clear WEL on completion
 and change private sparse backing only. Programming clears bits and wraps within a 256-byte page;

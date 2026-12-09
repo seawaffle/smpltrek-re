@@ -3123,7 +3123,7 @@ int c6_enable_board(void *handle) {
 }
 int c6_enable_board_profile(void *handle, uint32_t profile) {
     auto m = static_cast<Machine *>(handle); return guarded(m, [&] {
-        if (profile > 2) throw std::runtime_error("unknown board handoff profile");
+        if (profile > 3) throw std::runtime_error("unknown board handoff profile");
         m->enable_board(profile);
     });
 }

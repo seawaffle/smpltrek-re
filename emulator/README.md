@@ -189,6 +189,26 @@ default. With it both reach their main screen with a card built from the 1.1.84 
 whether 2.0 expects other card contents was not looked into. No CyDrums unit has been compared with
 any of this.
 
+**Liven apps (2026-12-09).** `liven.py` runs the six Liven products' apps on their own board model (board profile 3):
+flash on SPI1 CS0, the 64-key matrix on GP0, GP4 and GP5, the LED matrix on GP6 and GP1, the McASP as clock master at
+48 or 32 kHz, and the serial ADC with its multiplexer ([doc 15](../docs/15-liven.md) C).
+
+```sh
+python3 -B emulator/liven.py --seconds 5
+python3 -B emulator/liven.py --backup CAPTURE.syx --export OUT.syx
+```
+
+- **Compared with a unit:** Bass&Beats 1.1.27 with a unit's backup as its flash, put in backup mode and told to
+  export, sends the same 7,070,513 bytes on MIDI OUT as that unit did. This covers the start-up path, the keys, the
+  flash reads, the SysEx framing and the CRC. It says nothing about audio, the display or timing.
+- **Seen but not compared:** all six apps run 4 guest seconds with audio and no fault on erased flash. Bass&Beats reads low memory 135 times on the way, probably because its PRESET image is missing.
+- **Not modelled:** the Liven boot loader (no file holds it), the encoder, POWER, and SYSTEM updates. Pots read
+  mid-scale and the battery full. The DSP runs at the SmplTrek's 372 MHz where the unit's is probably 192 MHz, so MIDI
+  and SPI run 1.94 times fast and CPU load reads low: no performance figure from this model applies to a Liven.
+- **So it cannot say** whether the boot loader accepts a file, or that a converted app runs on a unit.
+
+Tests: `tests/test_liven.py` (skipped without the update file or the backup) and the key matrix in `tests/test_board.py`.
+
 **Flash.** Stock mode defaults to two erased 16 MiB SPI NOR chips. Supply a local 32 MiB image with
 `--flash /path/to/flash.img` (CS0 then CS1); the runner copies it into private memory. Guest writes
 affect only that copy. `--export-flash` saves `flash.img` beside the report. The report records the

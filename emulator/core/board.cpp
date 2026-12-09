@@ -53,6 +53,7 @@ bool cache_command(uint32_t offset) {
 
 void Board::enable(unsigned profile) {
     bool gpio_handoff = profile == 1, power_on = profile == 2;
+    liven = profile == 3;
     reserved_low_writes = false; reserved_writes.clear();
     reserved_low_reads = false; reserved_read_count = 0; reserved_reads.clear();
     usb_reserved_count = 0; usb_reserved_reads.clear();
@@ -106,6 +107,8 @@ void Board::enable(unsigned profile) {
     mmcsd.dma_request = [this](bool receive) { edma.event(receive ? 16 : 17); };
     mmcsd.clock_running = [this] { return (registers[PSC[0] + 0x814] & 63) == 3; };
     mmcsd.interrupt = [this] { event(15); };
+    codec.liven = mcasp.liven = liven;
+    analogue.fill(128); analogue[15] = 255; converter_byte = 0; // pots centred, full battery
     codec.reset(); i2c.reset();
     usb = Usb{};
     usb.clock_running = [this] { return (registers[PSC[1] + 0x804] & 63) == 3; };
@@ -122,6 +125,7 @@ void Board::enable(unsigned profile) {
     mcasp.interrupt = [this] { event(61); };
     mcasp.dma_request = [this](bool receive) { edma.event(receive ? 0 : 1); };
     mcasp.clocks_ready = [this] {
+        if (liven) return true; // the McASP is the clock master
         if (!(codec.inspect(0, 3) & 0x80) || (codec.inspect(0, 8) & 0xc0) != 0xc0) return false;
         // Board profile: inferred 24.576 MHz codec MCLK, stock 48 kHz PLL and 32-bit I2S.
         if ((codec.inspect(0, 3) & 7) != 2 || codec.inspect(0, 4) != 0x20 || codec.inspect(0, 5) ||
@@ -130,6 +134,7 @@ void Board::enable(unsigned profile) {
         return true;
     };
     mcasp.pins_ready = [this](bool receive) {
+        if (liven) return (registers[PSC[1] + 0x81c] & 63) == 3;
         return (registers[PSC[1] + 0x81c] & 63) == 3 &&
             (registers[SYSCFG + 0x120] & 0xf0f0) == 0x1010 &&
             (registers[SYSCFG + 0x124] & (receive ? 0xf0 : 0xf00)) == (receive ? 0x10 : 0x100);
@@ -140,7 +145,8 @@ void Board::enable(unsigned profile) {
         spi[index].reset();
         spi[index].pins_ready = [this, index](uint32_t word) { return spi_pins(index, word); };
         spi[index].deselect = [this, index](uint64_t cycle) {
-            if (index == 0 && selected_flash >= 0) {
+            if (liven && index == 1) converter_byte = 0;
+            if (index == (liven ? 1u : 0u) && selected_flash >= 0) {
                 flash[selected_flash].deselect(cycle); selected_flash = -1;
             }
         };
@@ -155,6 +161,17 @@ void Board::enable(unsigned profile) {
                 if (selected_flash >= 0 && selected_flash != target) flash[selected_flash].deselect(cycle);
                 selected_flash = target;
                 return target < 0 ? 255 : flash[target].exchange(uint8_t(word), cycle);
+            }
+            if (liven) { // the SPI NOR flash is SPI1's only device, on CS0
+                if ((spi[1].control(0x50 + ((word >> 24) & 3) * 4) & 31) != 8) throw std::runtime_error("SPI NOR profile requires 8-bit transfers");
+                if ((word >> 16) & 1) {
+                    if (selected_flash == 0) flash[0].deselect(cycle);
+                    selected_flash = -1;
+                    uint8_t level = analogue[(registers[GPIO + 0x14] & ~registers[GPIO + 0x10]) >> 16 & 15];
+                    return converter_byte++ & 1 ? uint8_t(level << 5) : level >> 3;
+                }
+                selected_flash = 0;
+                return flash[0].exchange(uint8_t(word), cycle);
             }
             if ((word >> 16) & 1) return 255; // CS0 inactive.
             if ((spi[index].control(0x50 + ((word >> 24) & 3) * 4) & 31) != 8)
@@ -189,10 +206,11 @@ void Board::enable(unsigned profile) {
     midi = MidiIn{};
     gpio_scheduled.clear();
     gpio_trace = GpioTrace{}; gpio_trace.watch[3] = 1u << (16 + 9);
-    gpio_inputs = {0, 0xd4010000, 0x05b50001, 0, 0};
+    gpio_inputs = {0, 0xd4010000, liven ? 0u : 0x05b50001u, 0, 0};
     for (unsigned pair = 0; pair < 5; pair++) registers[GPIO + 0x10 + pair * 0x28] = 0xffffffff;
     // Bootloader handoff keeps GP4[11] (power hold) asserted. At a power-on every pin is still an input.
-    if (!power_on) { registers[GPIO + 0x60] &= ~(1u << 11); registers[GPIO + 0x64] = 1u << 11; }
+    // On the Liven board GP4[11] is a keyboard column.
+    if (!power_on && !liven) { registers[GPIO + 0x60] &= ~(1u << 11); registers[GPIO + 0x64] = 1u << 11; }
     for (unsigned index = 0; index < PSC.size(); index++) {
         uint32_t base = PSC[index], count = index ? 32 : 16;
         registers[base + 0x200] = registers[base + 0x204] = 1;
@@ -388,6 +406,18 @@ void Board::gpio_input(unsigned bank, unsigned pin, bool high) {
 uint32_t Board::gpio_levels(unsigned pair) const {
     auto value = [this](uint32_t address) { auto it = registers.find(address); return it == registers.end() ? 0u : it->second; };
     uint32_t base = GPIO + 0x10 + pair * 0x28, inputs = gpio_inputs[pair];
+    if (liven) {
+        // Two 2 x 16 matrices, rows driven high (docs/20-liven-key-map.md): keys 0-31 are the switch bits, rows
+        // GP0[2..3] on columns GP5[0..15]; keys 32-63 the keyboard bits, rows GP0[0..1] on GP4[0..15].
+        if (keys_down && pair == 2) {
+            uint32_t rows = value(GPIO + 0x14) & ~value(GPIO + 0x10);
+            for (unsigned row = 0; row < 4; row++) if (rows & (1u << row)) {
+                uint32_t columns = uint32_t(keys_down >> ((row < 2 ? 2 + row : row - 2) * 16)) & 0xffff;
+                inputs |= row < 2 ? columns : columns << 16;
+            }
+        }
+        return (inputs & value(base)) | (value(base + 4) & ~value(base));
+    }
     if (keys_down && pair == 1) {
         // Rows GP2[0..5], columns GP3[1..6,9,11]. Ideal switches, no contact bounce/ghosting.
         uint32_t rows = value(base + 4) & ~value(base) & 63;
@@ -421,7 +451,7 @@ void Board::gpio_edges(unsigned pair, uint32_t previous) {
     }
 }
 void Board::key_input(unsigned key, bool down) {
-    if (!enabled || key >= 48) throw std::runtime_error("key index must be 0..47");
+    if (!enabled || key >= (liven ? 64u : 48u)) throw std::runtime_error("key index must be 0..47, or 0..63 on the Liven board");
     uint32_t previous1 = gpio_levels(1), previous2 = gpio_levels(2);
     if (down) keys_down |= uint64_t(1) << key; else keys_down &= ~(uint64_t(1) << key);
     gpio_edges(1, previous1); gpio_edges(2, previous2); deadline = 0;
@@ -856,7 +886,7 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
         if (off == 0x44) { registers[address] = (value & 0xfffffc00) | 1; return; }
         if (off == 0x184) { usb.configure_phy(value, cycle); registers[address] = value & 0xffff; return; }
         uint32_t previous1 = 0, previous2 = 0;
-        bool matrix_mux = keys_down && (off == 0x138 || off == 0x13c || off == 0x140 || off == 0x14c);
+        bool matrix_mux = keys_down && !liven && (off == 0x138 || off == 0x13c || off == 0x140 || off == 0x14c);
         if (matrix_mux) { previous1 = gpio_levels(1); previous2 = gpio_levels(2); }
         Driven driven = gpio_driven(3);
         if (off == 0x178) registers[SYSCFG + 0x174] &= ~value;

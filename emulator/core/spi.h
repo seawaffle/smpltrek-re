@@ -10,6 +10,7 @@ class Spi {
     std::array<uint32_t, 26> regs{};
     std::optional<uint32_t> shifting, queued;
     std::deque<uint32_t> received;
+    uint32_t last_received = 0;   // SPIBUF keeps the last word after it is read (RXEMPTY set)
     uint64_t deadline = UINT64_MAX;
     uint32_t errors = 0;
     bool tx_notified = false, rx_notified = false;

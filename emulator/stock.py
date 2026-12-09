@@ -25,7 +25,7 @@ def firmware(path, profile="smpltrek"):
     if len(items) != 1:
         raise ValueError("expected one stock update")
     name, data = items[0]
-    checks = integrity.verify(data, profile)
+    checks = integrity.verify(data, profile, provisional=True) if profile.startswith("liven") else integrity.verify(data, profile)
     if any(stored != calculated for _, stored, calculated in checks):
         raise ValueError("stock firmware CRC verification failed")
     version, entry, sections = mmtd2elf.mmtd_sections(data)
@@ -39,7 +39,7 @@ def firmware(path, profile="smpltrek"):
 class Stock:
     def __init__(self, image=DEFAULT_FIRMWARE, work=WORK, power_held_ms=600, flash_image=None,
                  audio_input=None, loop_audio_input=False, card=None, reserved_low_writes=False,
-                 profile="smpltrek", reserved_low_reads=False, panel_stream=False, gp3_8_high=False):
+                 profile="smpltrek", reserved_low_reads=False, panel_stream=False, gp3_8_high=False, board=0):
         if type(power_held_ms) is not int or not 0 <= power_held_ms <= 10000:
             raise ValueError("power_held_ms must be 0..10000")
         flash_data = None
@@ -63,7 +63,7 @@ class Stock:
         card_data, self.card_input = sd_input(card)
         self.input, sections = firmware(image, profile)
         self.cpu = CPU(work)
-        self.cpu.enable_board()
+        self.cpu.enable_board(board)
         if reserved_low_writes:
             self.cpu.reserved_low_writes()
         if reserved_low_reads:

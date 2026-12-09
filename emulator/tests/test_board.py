@@ -67,6 +67,25 @@ class Board(unittest.TestCase):
             self.assertEqual(self.get(cpu, 0x01800000) >> 4 & 1, 1)   # and still raises its event
             self.assertEqual(cpu.state()["pc"] & ~31, 0x3000)        # in the new loop
 
+    def test_liven_key_matrix_rows_are_driven_high(self):
+        with self.machine() as cpu:
+            with self.assertRaisesRegex(ValueError, "key index"):
+                cpu.key_input(48, True)                                                # the SmplTrek board has 48 keys
+            cpu.enable_board(3)
+            self.enable_module(cpu, 0x01e27000, 3)
+            gpio = 0x01e26000
+            self.put(cpu, gpio + 0x10, 0xfffffff0); self.put(cpu, gpio + 0x1c, 15)     # GP0[0..3] outputs, all low
+            # key, its row (GP0 pin), its column's bit in the GP4:GP5 pair
+            for key, row, bit in ((0, 2, 16), (21, 3, 21), (31, 3, 31), (32, 0, 0), (58, 1, 10)):
+                with self.subTest(key=key):
+                    cpu.key_input(key, True)
+                    self.assertEqual(self.get(cpu, gpio + 0x70), 0)
+                    for driven in range(4):
+                        self.put(cpu, gpio + 0x18, 1 << driven)
+                        self.assertEqual(self.get(cpu, gpio + 0x70), 1 << bit if driven == row else 0)
+                        self.put(cpu, gpio + 0x1c, 1 << driven)
+                    cpu.key_input(key, False)
+
     def test_tim34_counts_on_its_own_in_dual_32_bit_mode(self):
         # Each half has its own period and event: T64P0_TINT34 64, T64P1_TINT34 48, TINTALL 25 and 86.
         for base, number, tick in ((0x01c20000, 64, 15.5), (0x01c21000, 48, 15.5), (0x01f0c000, 25, 2), (0x01f0d000, 86, 2)):

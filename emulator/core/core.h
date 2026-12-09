@@ -136,7 +136,7 @@ int c6_cache_model_stats(void *machine, uint32_t *pcs, uint32_t *interrupts, uin
 int c6_watchdog_stats(void *machine, uint64_t *fields);
 int c6_enable_board(void *machine);
 /* profile 0 = stock SYSTEM, 1 = bare-metal GPIO-enabled bootloader handoff, 2 = a power-on as the boot ROM is
-   assumed to leave it, for running the bootloader itself. */
+   assumed to leave it, for running the bootloader itself, 3 = a Liven app's hand-off on the Liven board. */
 int c6_enable_board_profile(void *machine, uint32_t profile);
 /* Diagnostic reference path: poll every device each cycle instead of caching its next event. */
 int c6_board_eager_polling(void *machine, uint32_t enabled);

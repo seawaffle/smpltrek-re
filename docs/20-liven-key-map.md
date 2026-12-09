@@ -118,23 +118,25 @@ it with single bits:
 |---|---|---|---|---|---|---|---|
 | 20 (5) | DRUM | factory reset (manual) | factory reset `0xC1021E24` -> `0xC1056B18` | factory reset (manual; branch `0xC050BF44`) | factory reset | factory reset (`0xC2024718`) | factory reset (`0xC16A6838`) |
 | 17 (2) | func | TestMode (`0xC13F45E4`, next to TestMode's vtable code; inferred) | TestMode (`0xC1041184`) | `0xC052F3A4` (no TestMode class in 8bit 2.0.67; not identified) | TestMode (`0xC1F3F164`) | TestMode (`0xC2011064`) | **not 17**: bit 17 -> TestMode `0xC1693564` is tested later in the chain |
-| 21 (6) | PRM LOCK | `0xC13DC1A4`, not identified | `0xC10377A4`, not identified | - | `0xC1F12E60`, not identified | `0xC1FEE1B4`, not identified | branch `0xC1668300`, not identified |
+| 21 (6) | PRM LOCK | `0xC13DC1A4`: backup mode, EXPT / IMPT (manual p.44-45; the emulator shows `EXPT`) | `0xC10377A4`, not identified | - | `0xC1F12E60`, not identified | `0xC1FEE1B4`, not identified | branch `0xC1668300`, not identified |
 | 22, 23 (7, 8) | FX, OCTAVE < | - | - | - | - | - | `0xC1670D94`, not identified |
 | 26 (11) | OK | - | - | `0xC050BF0C`, not identified (8bit's ▶) | - | - | - |
 
-None of the unidentified ones is in the manuals; hold only DRUM (factory reset, needs OK to confirm, which is the
+Bit 21 in the other products is probably their backup mode too (not read). None of the unidentified ones is in the
+Bass&Beats manual; hold only DRUM (factory reset, needs OK to confirm, which is the
 donor's OK: see the table above) or nothing.
 
 Manual chords handled outside these app checks (inferred: boot loader): firmware update = position 1 + POWER in
 every product (shift, or func on Mega), so **Bass&Beats shift + POWER** whichever app is installed; version display
-= position 4 + POWER in XFM, Lofi, Mega, Ambient (8bit: PTN, position 7). Which boot loader is on the unit after a
+= position 4 + POWER in Bass&Beats (BASS, manual p.47), XFM, Lofi, Mega, Ambient (8bit: PTN, position 7). Which boot loader is on the unit after a
 cross-flash was not checked.
 
-## Knobs (LIV-11, not investigated)
+## Knobs (LIV-11: path found, order open)
 
 All six panels have the same knob layout (4 main knobs, a row of 8-9 knobs, PTN/BPM, VOL, VALUE encoder) and the
-same `VRReaderDelegate` / `VRMedianFilter` / `VRFluctuationFilter` classes. Not looked at here: how the analogue
-values reach the DSP, the knob index order, and whether VOL is analogue-only. If the knob index is position-based
+same `VRReaderDelegate` / `VRMedianFilter` / `VRFluctuationFilter` classes. The analogue
+values come from one multiplexed serial ADC on SPI1 (doc 15 C.3). Not looked at: the knob index order (which
+multiplexer channel is which knob), and whether VOL is analogue-only. If the knob index is position-based
 like the switches, a donor's knob n is the Bass&Beats knob at the same place (inference).
 
 ## Not settled

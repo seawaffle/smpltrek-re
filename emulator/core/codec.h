@@ -13,6 +13,7 @@ class Codec {
     uint8_t mask(unsigned bank, unsigned reg) const;
     void reset_registers();
 public:
+    bool liven = false;              // also takes the output routing registers the Liven apps write (stored only)
     uint64_t writes = 0, resets = 0;
     static constexpr size_t TRACE = 65536;
     std::deque<CodecWrite> trace;    // the latest TRACE writes and reads, oldest first
