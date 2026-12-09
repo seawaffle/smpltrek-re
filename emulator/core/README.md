@@ -275,8 +275,8 @@ EDMA CC0 implements configuration, PaRAM, shadow-region access masks/aliases, A/
 signed B/C indices, count reloads, null/link reloads, software triggers and SPI device events. Completed
 transfers set IPR and signal the region-1 completion interrupt through event 8. DMA uses the mapped
 bus and normal executable-memory invalidation; trace PC `0xfffffff0` marks DMA accesses. Transfers
-are functional bus operations with no separate TC/bus latency model. QDMA,
-static descriptors, early completion and chaining remain explicit unsupported modes. Constant-source
+are functional bus operations with no separate TC/bus latency model. Static
+sets and channel chaining (TCCHEN, ITCCHEN) work; QDMA and early completion remain explicit unsupported modes. Constant-source
 and constant-destination transfers support one 32-bit word per array (FWID=2, ACNT=4, a 32-byte-aligned
 port), ignoring indices on the constant side. Other FIFO widths/bursts fault explicitly.
 

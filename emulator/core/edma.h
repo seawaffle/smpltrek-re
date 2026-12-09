@@ -10,6 +10,7 @@ class Edma {
     std::unordered_map<uint32_t, uint32_t> registers{{0x620, 0x1010}}; // QWMTHRA resets to 0x1010 (SPRUH79C 16.4)
     std::array<std::array<uint32_t, 8>, 128> params{};
     uint32_t manual = 0;
+    uint32_t chained = 0;   // CER: channels triggered by another channel's completion code (no EER needed)
     bool irq_high = false;
     bool work_pending = false;
     uint32_t stalled = 0;   // channels whose transfer waits for a transfer controller that is not enabled

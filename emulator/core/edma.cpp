@@ -42,7 +42,7 @@ void Edma::transfer(unsigned channel) {
     auto &p = params[channel];
     uint32_t opt = p[0], acnt = p[2] & 0xffff, bcnt = p[2] >> 16, ccnt = p[7] & 0xffff;
     if (!acnt || !bcnt || !ccnt) return; // exhausted/null PaRAM cannot move data
-    if (opt & 0x00c00808) throw std::runtime_error("EDMA static, early completion or chaining mode is not implemented");
+    if (opt & 0x800) throw std::runtime_error("EDMA early completion (TCCMODE) is not implemented");
     bool constant_src = opt & 1, constant_dst = opt & 2;
     if ((constant_src || constant_dst) && (acnt != 4 || ((opt >> 8) & 7) != 2 ||
         (constant_src && (p[1] & 31)) || (constant_dst && (p[3] & 31))))
@@ -55,7 +55,10 @@ void Edma::transfer(unsigned channel) {
     uint32_t src = p[1], dst = p[3];
     // Each A array is contiguous. B indices select the next array, including negative strides.
     for (uint32_t index = 0; index < arrays; index++) copy(src + uint32_t(index * sx), dst + uint32_t(index * dx), acnt);
-    if (ab || bcnt == 1) {
+    // STATIC: the set is neither updated nor linked; the request is final when it would have used the set up.
+    bool last = ccnt == 1 && (ab || bcnt == 1);
+    if (opt & 8) ccnt = last ? 0 : ccnt;
+    else if (ab || bcnt == 1) {
         if (!constant_src) p[1] += uint32_t(int16_t(p[6]));
         if (!constant_dst) p[3] += uint32_t(int16_t(p[6] >> 16));
         p[7] = --ccnt;
@@ -66,18 +69,23 @@ void Edma::transfer(unsigned channel) {
     if (!ccnt) {
         if (completed) completed(channel);
         uint32_t link = p[5] & 0xffff;
-        if (link != 0xffff) {
+        if (opt & 8) {
+        } else if (link != 0xffff) {
             if (link < 0x4000 || link >= 0x5000 || (link & 31)) throw std::runtime_error("invalid EDMA PaRAM link");
             p = params[(link - 0x4000) / 32];
         } else { p.fill(0); p[5] = 0xffff; }
         if (opt & 0x100000) registers[0x1068] |= 1u << tcc;
-    } else if (opt & 0x200000) registers[0x1068] |= 1u << tcc;
+        if (opt & 0x400000) chained |= 1u << tcc;      // TCCHEN: the completion code triggers that channel
+    } else {
+        if (opt & 0x200000) registers[0x1068] |= 1u << tcc;
+        if (opt & 0x800000) chained |= 1u << tcc;      // ITCCHEN: so does each intermediate one
+    }
     refresh_interrupt();
 }
 void Edma::service() {
     if (!work_pending) return;
     for (unsigned count = 0; count < 4096; count++) {
-        uint32_t ready = manual | (registers[0x1000] & registers[0x1020]);
+        uint32_t ready = manual | chained | (registers[0x1000] & registers[0x1020]);
         if (!ready) { work_pending = false; stalled = 0; return; }
         if (controller_ready) for (unsigned at = 0; at < 32; at++) if (ready & (1u << at)) {
             unsigned queue = registers[0x240 + (at / 8) * 4] >> ((at % 8) * 4) & 7;
@@ -89,7 +97,7 @@ void Edma::service() {
         if (!ready) return; // only waiting channels: looked at again at the next service
         unsigned channel = 0;
         while (!(ready & (1u << channel))) channel++;
-        manual &= ~(1u << channel); registers[0x1000] &= ~(1u << channel);
+        manual &= ~(1u << channel); chained &= ~(1u << channel); registers[0x1000] &= ~(1u << channel);
         transfer(channel);
     }
     throw std::runtime_error("EDMA event service did not settle");
@@ -106,7 +114,8 @@ uint32_t Edma::read(uint32_t offset) {
     switch (global) {
     case 0x1000: case 0x1020: case 0x1038: case 0x1050: case 0x1068:
     case 0x1080: case 0x1084: case 0x1090: return registers[global] & mask;
-    case 0x1008: case 0x1010: case 0x1018: case 0x1028: case 0x1030: case 0x1040:
+    case 0x1018: return chained & mask;
+    case 0x1008: case 0x1010: case 0x1028: case 0x1030: case 0x1040:
     case 0x1058: case 0x1060: case 0x1070: case 0x1078: case 0x1088: case 0x108c: case 0x1094: return 0;
     default: throw unknown(offset);
     }

@@ -1960,10 +1960,13 @@ the PRUs are not checked.
 - **No timing.** A transfer still takes no time and the two controllers never contend, so putting bulk traffic
   on TC1 cannot be shown to help here. That needs transfer durations measured on a unit.
 - The controllers' own registers (`0x01C08000`-`0x01C087FF`) are still not modelled.
-- **TIM34 as a timer of its own stops the run.** In dual 32-bit unchained mode only the 1:2 half is modelled.
-  Enabling the 3:4 half (TIM34RS and ENAMODE34) used to be accepted and TIM34 then read 0 for ever; it is now
-  "not implemented". The stock firmware takes TIM34 out of reset and sets PRD34 without enabling it, which is
-  still accepted, as is ENAMODE34 in the 64-bit mode.
+- **TIM34 counts as a timer of its own (2026-12-09).** In dual 32-bit unchained mode the 3:4 half has its own
+  period and event (T64P0 64, T64P1 48, the shared TINTALL on the other two), and Timer64P0's requests EDMA
+  channel 11. Before, enabling it stopped the run. Its prescaler (TDDR34, PSC34) still does. The stock firmware
+  takes TIM34 out of reset and sets PRD34 without enabling it, so nothing changes for it.
+- **Chaining and static sets (2026-12-09).** TCCHEN and ITCCHEN trigger the channel the completion code names, and
+  a STATIC set is neither updated nor linked. Only early completion (TCCMODE) and QDMA still stop the run. The
+  Liven apps refresh their display this way: TIM34 triggers channel 11, whose sets chain to channels 12-17, 20 and 21.
 
 ## McASP0 audio FIFO (2026-12-04)
 

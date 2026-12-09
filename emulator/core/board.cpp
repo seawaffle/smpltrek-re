@@ -31,6 +31,7 @@ constexpr std::array<uint32_t, 2> PSC{0x01c10000, 0x01e27000};
 constexpr std::array<uint32_t, 4> TIMER{0x01c20000, 0x01c21000, 0x01f0c000, 0x01f0d000};
 // T64P0_TINT12, T64P1_TINT12, T64P2_TINTALL, T64P3_TINTALL (only the 1:2 half of each timer is modelled).
 constexpr std::array<unsigned, 4> TIMER_EVENT{4, 40, 25, 86};
+constexpr std::array<unsigned, 4> TIMER_EVENT34{64, 48, 25, 86}; // timers 2 and 3 raise one event for both halves
 bool syscfg(uint32_t off) {
     return off == 0x38 || off == 0x3c || off == 0x40 || off == 0x44 || off == 0x110 || off == 0x114 || off == 0x118 ||
            (0x120 <= off && off <= 0x18c && !(off & 3));
@@ -57,7 +58,7 @@ void Board::enable(unsigned profile) {
     usb_reserved_count = 0; usb_reserved_reads.clear();
     panel = PanelStream{}; panel.levels[15] = 12000;
     keys_down = 0;
-    enabled = true; accesses = 0; pending_interrupts = 0; registers.clear(); timers = {}; watchdog = {};
+    enabled = true; accesses = 0; pending_interrupts = 0; registers.clear(); timers = {}; timers34 = {}; watchdog = {};
     excep_line = false;
     psc_violations.clear(); psc_logged = 0; psc_strict = false;
     deadline = 0; eager_polling = false;
@@ -567,9 +568,6 @@ void Board::schedule_timer(unsigned index, uint64_t cycle) {
         timer.deadline = cycle + (needed * denominator - timer.fraction + numerator - 1) / numerator;
         return;
     }
-    // The 3:4 half of a dual 32-bit unchained timer (ENAMODE34, TIM34RS) has no model: it would read 0 for ever.
-    if ((global >> 2 & 3) == 1 && (global & 2) && (registers[base + 0x20] >> 22 & 3))
-        throw std::runtime_error("TIM34 as its own 32-bit timer (dual 32-bit unchained mode with ENAMODE34 set) is not implemented");
     if (!mode || !(global & 1) || !period) { timer.deadline = UINT64_MAX; return; }
     if ((global >> 2 & 3) != 1) throw std::runtime_error("timer modes other than 64-bit general-purpose, dual 32-bit unchained and Timer64P1's watchdog are not implemented");
     uint64_t counter = registers[base + 0x10];
@@ -626,9 +624,45 @@ void Board::update_timer(unsigned index, uint64_t cycle) {
     registers[base + 0x10] = mode == 1 ? uint32_t(total) : uint32_t(total % (uint64_t(period) + 1));
     schedule_timer(index, cycle);
 }
+// The 3:4 half of a dual 32-bit unchained timer (TIMMODE 1): TIM34 counts to PRD34 under ENAMODE34 and TIM34RS.
+bool Board::upper_counts(unsigned index) const {
+    auto at = [&](uint32_t off) { auto found = registers.find(TIMER[index] + off); return found == registers.end() ? 0u : found->second; };
+    return (at(0x24) >> 2 & 3) == 1 && (at(0x24) & 2) && (at(0x20) >> 22 & 3) && at(0x1c);
+}
+void Board::schedule_upper(unsigned index, uint64_t cycle) {
+    auto base = TIMER[index]; auto &timer = timers34[index];
+    if (!upper_counts(index)) { timer.deadline = UINT64_MAX; return; }
+    if (registers[base + 0x24] & 0xff00) throw std::runtime_error("TIM34's prescaler (TDDR34, PSC34) is not implemented");
+    if ((registers[base + 0x20] >> 22 & 3) == 3) throw std::runtime_error("timer continuous reload is not implemented");
+    uint64_t numerator = index < 2 ? 2 : 1, denominator = index < 2 ? 31 : 2;
+    uint64_t counter = registers[base + 0x14], period = registers[base + 0x1c];
+    uint64_t needed = counter < period ? period - counter : period + 1;
+    timer.deadline = cycle + (needed * denominator - timer.fraction + numerator - 1) / numerator;
+}
+void Board::update_upper(unsigned index, uint64_t cycle) {
+    auto base = TIMER[index]; auto &timer = timers34[index];
+    if (cycle < timer.last) { timer.last = cycle; timer.fraction = 0; }
+    if (!upper_counts(index)) { timer.last = cycle; return; }
+    uint64_t numerator = index < 2 ? 2 : 1, denominator = index < 2 ? 31 : 2;
+    uint64_t elapsed = (cycle - timer.last) * numerator + timer.fraction;
+    uint64_t ticks = elapsed / denominator; timer.fraction = elapsed % denominator; timer.last = cycle;
+    uint64_t old = registers[base + 0x14], period = registers[base + 0x1c], total = old + ticks;
+    bool one_shot = (registers[base + 0x20] >> 22 & 3) == 1, matched = ticks && (old < period ? total >= period : total >= period * 2 + 1);
+    if (matched) {
+        registers[base + 0x44] |= 0x20000;
+        if (!(registers[base + 0x24] & 0x10) || (registers[base + 0x44] & 0x10000)) {
+            event(TIMER_EVENT34[index]);
+            if (index == 0) edma.event(11); // T64P0_TINT34. Timers 2 and 3 request from EDMA3_1, which isn't modelled.
+        }
+        if (one_shot) registers[base + 0x20] &= ~0xc00000u;
+    }
+    registers[base + 0x14] = matched && one_shot ? uint32_t(period) : uint32_t(total % (period + 1));
+    schedule_upper(index, cycle);
+}
 void Board::advance(uint64_t cycle) {
     if (!enabled || (!eager_polling && cycle < deadline)) return;
     for (unsigned i = 0; i < timers.size(); i++) if (cycle >= timers[i].deadline) update_timer(i, cycle);
+    for (unsigned i = 0; i < timers34.size(); i++) if (cycle >= timers34[i].deadline) update_upper(i, cycle);
     for (unsigned i = 0; i < PSC.size(); i++) if (cycle >= psc_deadline[i]) {
         // Preserve the MMC engine's stopped-clock accounting through the transition edge.
         if (cycle) mmcsd.advance(cycle - 1);
@@ -665,6 +699,7 @@ void Board::advance(uint64_t cycle) {
     edma_now = cycle; edma.service();
     deadline = UINT64_MAX;
     for (const auto &timer : timers) deadline = std::min(deadline, timer.deadline);
+    for (const auto &timer : timers34) deadline = std::min(deadline, timer.deadline);
     for (auto at : psc_deadline) deadline = std::min(deadline, at);
     for (const auto &controller : spi) deadline = std::min(deadline, controller.next_event());
     for (const auto &controller : uart) deadline = std::min(deadline, controller.next_event());
@@ -733,7 +768,7 @@ uint32_t Board::read_word(uint32_t address, uint64_t cycle) {
     }
     for (unsigned i = 0; i < TIMER.size(); i++) if (address >= TIMER[i] && address < TIMER[i] + 0x80) {
         if (!timer_register(address - TIMER[i])) throw unknown(address);
-        update_timer(i, cycle); return registers[address];
+        update_timer(i, cycle); update_upper(i, cycle); return registers[address];
     }
     // PDCCMD (SPRUFK5A 9.3): MEGPD is bit 16, and bits 15-0 always read 1.
     if (address == PDC) return (megpd() ? 0x10000u : 0u) | 0xffffu;
@@ -834,15 +869,15 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
     for (unsigned i = 0; i < TIMER.size(); i++) if (address >= TIMER[i] && address < TIMER[i] + 0x80) {
         auto off = address - TIMER[i];
         if (!timer_register(off)) throw unknown(address);
-        update_timer(i, cycle);
-        if (i == 1 && watchdog_write(off, value, cycle)) { schedule_timer(i, cycle); return; }
+        update_timer(i, cycle); update_upper(i, cycle);
+        if (i == 1 && watchdog_write(off, value, cycle)) { schedule_timer(i, cycle); schedule_upper(i, cycle); return; }
         if (off == 0x44) registers[address] = (value & 0x50005u) | (registers[address] & ~(value & 0xa000au) & 0xa000au);
         else registers[address] = value;
         if (off == 0x24 && !(value & 1)) { registers[TIMER[i] + 0x10] = 0; timers[i].fraction = 0; }
-        if (off == 0x24 && !(value & 2)) registers[TIMER[i] + 0x14] = 0; // TIM34 held in reset
+        if (off == 0x24 && !(value & 2)) { registers[TIMER[i] + 0x14] = 0; timers34[i].fraction = 0; } // TIM34 held in reset
         if (i == 1 && off == 0x24) // TIMMODE 2 with both halves out of reset: the watchdog's Initial state
             watchdog.state = (value & 0xf) == 0xb ? Watchdog::Initial : Watchdog::Disabled;
-        schedule_timer(i, cycle); return;
+        schedule_timer(i, cycle); schedule_upper(i, cycle); return;
     }
     if (address == PDC) { registers[PDC] = value & 0x10000; return; }
     uint32_t off = address - INTC;
