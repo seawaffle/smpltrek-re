@@ -5,6 +5,7 @@ from pathlib import Path
 import struct
 
 from build import WORK
+from call_trace import recorder
 from core_build import build_core
 from ir import Instruction, REGISTER, REGISTERS, State
 
@@ -153,6 +154,7 @@ class CPU:
         for name, (result, args) in signatures.items():
             function = getattr(self.lib, "c6_" + name)
             function.restype, function.argtypes = result, args
+        self.lib = recorder(self.lib, signatures)
         if self.lib.c6_abi_version() != 2:
             raise ValueError("incompatible compiled core ABI")
         self.handle = self.lib.c6_create()
