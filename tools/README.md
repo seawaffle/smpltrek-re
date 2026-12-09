@@ -28,7 +28,9 @@
     follows a backup's begin/end messages and stops at the end (or on silence / Ctrl-C, reported INCOMPLETE).
     `send FILE --sha256 HEX` sends only a file with that hash, only to device 4 by default, after typing YES:
     backups/content must verify (framing, length, end CRC); firmware updates need `--update` and an explicit
-    `--gap-ms`, and must be system-only with `+0x0C` = 0; `--dry-run` checks without opening a port.
+    `--gap-ms` (60 is the MIDI-OX setting in Sonicware's Lofi-12 guide), must be system-only with `+0x0C` = 0, and
+    both CRCs must verify. The deliberately wrong probes P1, P2, P3 and P5 go only with `--probe RECIPE.json`, whose
+    output must be the file. It says whether an update is the official release. `--dry-run` opens no port.
     Tests: `test_liven_midi.py` (send checks; no port opened).
   - `palette_swap.py`'s **command line converts no Liven file** (walled off 2026-12-07: no converted Liven file
     has been run on a unit). It refuses any `.syx`, any Liven container and offers no Liven target. The Liven
@@ -40,6 +42,11 @@
   - `liven_probes.py build all OUTDIR`: the Bass&Beats probe files P1-P6 and the hang image H1, each with a recipe
     JSON (source hash, every changed container offset, device byte, output hash); `check RECIPE` replays it. P5 is
     named `..._DO_NOT_EXECUTE`. Tests: `test_liven_probes.py`.
+  - `liven_dump.py build|check|join`: the Bass&Beats app with its EXPT pointed at the flash a backup leaves out
+    (bootloader, system, PRESET), as two builds, DUMP_LOW and DUMP_HIGH. Their transfers are kind 15, which a stock
+    IMPT, `liven_midi.py send` and `liven_backup.py` refuse; `join` checks two captures and writes flash
+    `0x000000-0xA56000`. Both export the right bytes in the emulator; **not run on a unit**. Tests:
+    `test_liven_dump.py`.
   - `liven_backup.py check|extract|diff`: Bass&Beats EXPT captures (category 0x60, kind 6, 0x5AA000 bytes = 7,070,513
     framed). End CRC = zlib CRC-32 of the data seeded with the CRC of the kind-6 constant `0x6BF095E0` (read at
     `0xC13F87CC`); confirmed by two identical captures from a unit (2026-12-07, `../docs/15-liven.md` section H). `diff`
