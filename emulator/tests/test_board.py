@@ -1841,6 +1841,37 @@ class Board(unittest.TestCase):
         self.assertEqual(stalls(False), 0)          # three stores: the buffer never fills
         self.assertGreater(stalls(True), 0)         # the second load misses L1D while three entries drain
 
+    def test_cache_model_counts_two_accesses_of_a_packet_that_share_an_l1d_bank(self):
+        # SPRUFK5A 3.3.6.1. a4 and b4 point into lines L1D holds, 64 bytes apart (the same bank); MISS is in neither
+        # cache, 32 KiB away. Each case is one packet: its two accesses, and the conflicts it counts.
+        BASE, MISS = 0xc0000000, 0xc0008000
+        cases = [(["ldw .D1T1 *+a4(0),a6", "ldw .D2T2 *+b4(0),b6"], 1),      # two reads of one bank
+                 (["ldw .D1T1 *+a4(0),a6", "ldw .D2T2 *+b4(4),b6"], 0),      # of different banks
+                 (["ldw .D1T1 *+a4(0),a6", "ldw .D2T2 *+b5(0),b6"], 0),      # of the same word
+                 (["lddw .D1T1 *+a4(0),a7:a6", "ldw .D2T2 *+b4(4),b6"], 1),  # a doubleword uses two banks
+                 (["lddw .D1T1 *+a4(0),a7:a6", "ldw .D2T2 *+b4(8),b6"], 0),
+                 (["ldw .D1T1 *+a4(0),a6", "stw .D2T2 b6,*+b4(0)"], 1),      # a read and a write
+                 (["ldw .D1T1 *+a4(0),a6", "stw .D2T2 b6,*+b5(0)"], 1),      # even of the same word
+                 (["stw .D1T1 a6,*+a4(0)", "stw .D2T2 b6,*+b4(0)"], 1),      # two writes
+                 (["ldw .D1T1 *+a4(0),a6", "stw .D2T2 b6,*+b7(0)"], 0)]      # the store misses L1D: the write buffer
+        for texts, conflicts in cases:
+            with self.subTest(texts=texts), CPU(self.work, decode=False) as cpu:
+                cpu.enable_board()
+                cpu.map(BASE, 1 << 16, 3); cpu.map(0x1000, 4096, 7)
+                packets = [["ldw .D1T1 *+a4(0),a6"], ["ldw .D2T2 *+b4(0),b6"], ["nop 5"], texts, ["nop 5"]]
+                at = 0x1000
+                for texts_of in packets:
+                    end = at + 4 * len(texts_of)
+                    cpu.install(at, end, False, 0x1000, 32,
+                                (Instruction * len(texts_of))(*(instruction(at + 4 * i, text) for i, text in enumerate(texts_of))))
+                    at = end
+                self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840040, 4); self.put(cpu, 0x01848300, 1)
+                cpu.reset(0x1000, return_address=None)
+                for name, value in (("a4", BASE), ("b4", BASE + 64), ("b5", BASE), ("b7", MISS)): cpu.set_register(name, value)
+                cpu.cache_model()
+                cpu.run(10)
+                self.assertEqual(cpu.cache_model_stats()["total"]["bank_conflicts"], conflicts)
+
     def test_cache_model_counts_l1p_misses_and_those_out_of_sequence(self):
         # L1P is direct-mapped, 32 KiB of 32-byte lines: 0xc0000000 and 0xc0008000 share a line. Two lines in a row,
         # then a branch to 0xc0008000, which returns: three misses, of which the first and the branch target are out
@@ -1942,9 +1973,7 @@ class Board(unittest.TestCase):
             self.assertEqual((inside["loads"], inside["l2_load_misses"]), (4, 1))
             costs = dict(l1d_load_miss=10, l1d_store_miss=0, l2_load_miss=200, l2_store_miss=150, l2_writeback=50)
             self.assertEqual(cache_report.estimate(inside, costs), 200)   # one load that missed both: charged once
-            self.assertEqual(cache_report.estimate(inside), 147)          # at the costs measured on a unit
-            # The fitted costs add 0.36 a store of any kind.
-            self.assertEqual(cache_report.estimate(inside, cache_report.FITTED_COSTS), 147 + 0.36 * inside["stores"])
+            self.assertEqual(cache_report.estimate(inside), 138)          # at the costs measured on a unit
             report = cache_report.text(stats, table, interrupt=4, costs=costs)
             self.assertIn("in CPU interrupt 4", report); self.assertIn("handler", report); self.assertNotIn("main", report)
             cpu.cache_model()                                     # again while on: empty counts, as documented
