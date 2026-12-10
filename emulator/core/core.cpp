@@ -3798,6 +3798,7 @@ int c6_sd_stats(void *handle, uint64_t *fields) {
         auto &c = m->board.mmcsd.card;
         fields[0] = c.image.size(); fields[1] = c.state; fields[2] = c.width; fields[3] = c.commands;
         fields[4] = c.bytes_read; fields[5] = c.bytes_written; fields[6] = c.trace.size(); fields[7] = c.high_speed;
+        fields[8] = m->board.mmcsd.empty_dma_reads;
     });
 }
 int c6_sd_command(void *handle, uint32_t index, uint64_t *cycle, uint32_t *fields) {
@@ -3975,10 +3976,11 @@ int c6_cache_model_stats(void *handle, uint32_t *pcs, uint32_t *interrupts, uint
         for (const auto &[key, row] : result) {
             if (index == capacity) break;
             pcs[index] = uint32_t(key); interrupts[index] = uint32_t(key >> 32);
-            const uint64_t values[13] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
+            const uint64_t values[14] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
                                          row.l2_store_misses, row.l2_writebacks, row.uncached, row.write_buffer_stalls,
-                                         row.l1p_misses, row.l1p_branch_misses, row.l1p_l2_misses, row.l1p_l2_branch_misses};
-            std::copy(values, values + 13, rows + size_t(index) * 13);
+                                         row.l1p_misses, row.l1p_branch_misses, row.l1p_l2_misses, row.l1p_l2_branch_misses,
+                                         row.bank_conflicts};
+            std::copy(values, values + 14, rows + size_t(index) * 14);
             index++;
         }
     });

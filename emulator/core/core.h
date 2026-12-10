@@ -352,7 +352,8 @@ int c6_sd_load(void *machine, const uint8_t *data, uint32_t size);
    switched it to high speed) stops the run. Off, for tests that count cycles at the fastest divider. */
 int c6_sd_clock_limit(void *machine, uint32_t enabled);
 int c6_sd_read(void *machine, uint32_t offset, uint8_t *data, uint32_t size);
-/* fields[7]: bytes, state, bus width, commands, card read/write bytes, trace length. */
+/* fields[9]: bytes, state, bus width, commands, card read/write bytes, trace length, high speed, words the EDMA
+   read from an empty receive FIFO. */
 int c6_sd_stats(void *machine, uint64_t *fields);
 /* fields[4]: command (ACMD = 64 + index), argument, first response word, resulting card state. */
 int c6_sd_command(void *machine, uint32_t index, uint64_t *cycle, uint32_t *fields);
