@@ -451,13 +451,16 @@ class Board(unittest.TestCase):
             expected = bytes((255 - i) & 255 for i in range(512))
             self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 6)
             self.put(cpu, base + 0x20, 1)
-            self.sd_command(cpu, base, 24, 7 * 512, 0xaa00)
-            for chunk in range(8):
-                if chunk:  # the command helper has already observed/cleared the initial DXRDY
-                    self.assertTrue(self.get(cpu, base + 8) & 0x200)
+            def fill(chunk):
                 for word in range(16):
                     self.put(cpu, base + 0x2c, int.from_bytes(expected[chunk * 64 + word * 4:chunk * 64 + word * 4 + 4], "little"))
                 self.assertFalse(self.get(cpu, base + 8) & 0x200)
+            fill(0)                                          # the first 64 bytes before the command
+            self.sd_command(cpu, base, 24, 7 * 512, 0x2a00)
+            for chunk in range(8):
+                if chunk:
+                    self.assertTrue(self.get(cpu, base + 8) & 0x200)
+                    fill(chunk)
                 cpu.run(64 * 8)
             self.assertEqual(cpu.sd_read(7 * 512, 512), bytes(512))
             self.assertEqual(cpu.sd_state()["state"], 7)
@@ -470,6 +473,93 @@ class Board(unittest.TestCase):
             self.assertEqual(cpu.sd_read(7 * 512, 512), expected)
             self.assertEqual(self.sd_command(cpu, base, 13, 0x10000), 0x900)
 
+    def test_sd_write_command_is_held_until_its_fifo_has_data(self):
+        # Enaga's unit session 2: CMD24 sent first and never fed gets no answer, not even a time-out. Fed, it goes out.
+        with self.machine() as cpu:
+            cpu.sd_load(bytes(2 * 1024 * 1024))
+            base = self.identify_sd(cpu)
+            self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 6)
+            self.put(cpu, base + 0x20, 1)
+            self.get(cpu, base + 8)
+            self.put(cpu, base + 0x34, 7 * 512); self.put(cpu, base + 0x30, 24 | 0xaa00)
+            cpu.run(1_000_000)
+            self.assertEqual(self.get(cpu, base + 8) & ~0x200, 0)
+            for _ in range(16):
+                self.put(cpu, base + 0x2c, 0x01020304)
+            cpu.run(104 * 4 - 1)
+            self.assertEqual(self.get(cpu, base + 8) & 4, 0)
+            cpu.run(1)
+            self.assertEqual(self.get(cpu, base + 8) & 4, 4)
+
+    def sd_read_by_cpu(self, cpu, base, sector):
+        output = bytearray()
+        self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 4)
+        self.put(cpu, base + 0x20, 1)
+        self.sd_command(cpu, base, 17, sector * 512, 0xa200)
+        for _ in range(8):
+            cpu.run(64 * 8)
+            for _ in range(16):
+                output += cpu.read(base + 0x28, 4)
+        cpu.run(17 * 4)
+        self.assertEqual(self.get(cpu, base + 8) & 1, 1)
+        return bytes(output)
+
+    def test_sd_events_of_a_read_by_the_cpu_stay_in_er_and_put_the_next_dma_read_a_burst_ahead(self):
+        # Enaga's unit session 26: a CPU read (no DMATRIG) leaves event 16 in ER though its channel is off. An EDMA
+        # read armed without clearing it takes 64 bytes before there are any and stops a burst early: DRRDY and
+        # TRNDNE, never DATDNE. With ECR written first it completes.
+        expected = bytes((i * 29 + i // 512 + 7) & 255 for i in range(1024))
+        for clear, eager in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(clear=clear, eager=eager), self.machine() as cpu:
+                cpu.board_eager_polling(eager)
+                image = bytearray(2 * 1024 * 1024); image[5 * 512:7 * 512] = expected
+                cpu.sd_load(image)
+                base = self.identify_sd(cpu)
+                self.enable_module(cpu, 0x01c10000, 0)
+                cpu.map(0x4000, 8192, 3)
+                self.assertEqual(self.get(cpu, 0x01c01000) & 0x10000, 0)
+                self.assertEqual(self.sd_read_by_cpu(cpu, base, 5), expected[:512])
+                self.assertEqual(self.get(cpu, 0x01c01000) & 0x10000, 0x10000)     # ER
+                self.assertEqual(self.get(cpu, 0x01c00300) & 0x10000, 0x10000)     # EMR: eight events, none taken
+                self.put(cpu, 0x01c00308, 0x10000)
+                if clear:
+                    self.put(cpu, 0x01c01008, 0x10000)
+                for i, value in enumerate([0x110004, base + 0x28, 16 << 16 | 4, 0x5000, 0x40000, 0xffff, 0x400000, 16]):
+                    self.put(cpu, 0x01c04200 + i * 4, value)
+                self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 4)
+                self.put(cpu, base + 0x20, 2)
+                self.put(cpu, 0x01c01030, 0x10000)
+                cpu.run(1)
+                self.sd_command(cpu, base, 18, 5 * 512, 0x1a200)
+                cpu.run(100_000)
+                self.assertEqual(self.get(cpu, 0x01c01068) & 0x10000, 0x10000)     # the set is used up either way
+                status = self.get(cpu, base + 8)
+                if clear:
+                    self.assertEqual(status & 0x1401, 0x1001)
+                    self.assertEqual(cpu.read(0x5000, 1024), expected)
+                    self.assertEqual(cpu.sd_state()["empty_dma_reads"], 0)
+                else:
+                    self.assertEqual(status, 0x1400)
+                    self.assertEqual(cpu.read(0x5040, 960), expected[:960])
+                    self.assertEqual(cpu.sd_state()["empty_dma_reads"], 16)
+                    with self.assertRaisesRegex(ValueError, "FIFO empty"):         # by the CPU still an error
+                        for _ in range(17):
+                            cpu.read(base + 0x28, 4)
+
+    def test_sd_write_by_the_cpu_leaves_its_events_in_er(self):
+        with self.machine() as cpu:
+            cpu.sd_load(bytes(2 * 1024 * 1024))
+            base = self.identify_sd(cpu)
+            self.enable_module(cpu, 0x01c10000, 0)
+            self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 6)
+            self.put(cpu, base + 0x20, 1)
+            for _ in range(16):
+                self.put(cpu, base + 0x2c, 0)
+            self.sd_command(cpu, base, 24, 7 * 512, 0x2a00)
+            self.assertEqual(self.get(cpu, 0x01c01000) & 0x20000, 0)   # none at the start (SPRUH79C 25.2.7.2)
+            cpu.run(64 * 8)
+            self.assertEqual(self.get(cpu, 0x01c01000) & 0x20000, 0x20000)
+
     def test_sd_pinmux_timeout_address_errors_and_unsupported_commands(self):
         with self.machine() as cpu:
             cpu.sd_load(bytes(2 * 1024 * 1024))
@@ -481,6 +571,8 @@ class Board(unittest.TestCase):
             self.assertEqual(cpu.sd_state()["commands"], 0)
             base = self.identify_sd(cpu)
             self.assertTrue(self.sd_command(cpu, base, 17, 1, 0xa200) & (1 << 30))
+            self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 6)
+            self.put(cpu, base + 0x2c, 0)                    # a write command goes out only once its FIFO has data
             self.assertTrue(self.sd_command(cpu, base, 24, 2 * 1024 * 1024, 0xaa00) & (1 << 31))
             with self.assertRaisesRegex(ValueError, "unsupported SD command 32"):
                 self.put(cpu, base + 0x30, 0x220)

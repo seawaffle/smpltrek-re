@@ -38,9 +38,9 @@ void MmcSd::reset() {
     regs.fill(0); regs[1] = 255; regs[2] = DXRDY;
     regs[0x1c / 4] = 512; regs[0x24 / 4] = 65535;
     last_cycle = fraction = clocks_left = 0;
-    pending = no_timeout = irq = false; fifo_used = false;
+    pending = no_timeout = irq = held = false; fifo_used = false;
     data_active = data_crc = false; data_position = 0; fifo.clear(); reply = {}; card = {};
-    dma_enabled = false; dma_remaining = 0;
+    dma_enabled = false; dma_remaining = 0; empty_dma_reads = 0;
 }
 void MmcSd::notify() {
     bool active = regs[2] & regs[4];
@@ -50,7 +50,7 @@ void MmcSd::notify() {
 void MmcSd::advance(uint64_t cycle) {
     uint64_t elapsed = cycle >= last_cycle ? cycle - last_cycle : 0;
     last_cycle = cycle;
-    if ((!pending && !data_active) || (regs[0] & 2) || !(regs[1] & 0x100) || !clock_running()) return;
+    if ((!pending && !data_active) || (held && fifo.empty()) || (regs[0] & 2) || !(regs[1] & 0x100) || !clock_running()) return;
     // Profile: 372 MHz DSP, 186 MHz function clock. DIV4 doubles the divider.
     uint64_t period = 4 * ((regs[1] & 255) + 1) * ((regs[1] & 0x200) ? 2 : 1);
     uint64_t elapsed_clocks = (elapsed + fraction) / period;
@@ -58,6 +58,9 @@ void MmcSd::advance(uint64_t cycle) {
     while (clocks_left && elapsed_clocks >= clocks_left) {
         elapsed_clocks -= clocks_left; clocks_left = 0;
         if (pending) {
+            // The controller holds a write command until its FIFO has data: sent first and never fed, it gets no answer
+            // (Enaga's unit session 2). Fed late, it takes its whole time from then.
+            if ((regs[0x30 / 4] & 0x2800) == 0x2800 && fifo.empty()) { held = true; clocks_left = command_clocks; fraction = 0; return; }
             if (no_timeout) return;
             complete_command();
         } else data_clock();
@@ -66,7 +69,7 @@ void MmcSd::advance(uint64_t cycle) {
     else fraction = 0;
 }
 uint64_t MmcSd::next_event() const {
-    if ((!pending && !data_active) || no_timeout || !clocks_left || (regs[0] & 2) || !(regs[1] & 0x100) || !clock_running()) return UINT64_MAX;
+    if ((!pending && !data_active) || (held && fifo.empty()) || no_timeout || !clocks_left || (regs[0] & 2) || !(regs[1] & 0x100) || !clock_running()) return UINT64_MAX;
     uint64_t period = 4 * ((regs[1] & 255) + 1) * ((regs[1] & 0x200) ? 2 : 1);
     uint64_t clocks = clocks_left;
     if (data_active && !pending && !data_crc && !reply.write && !(regs[0x74 / 4] & 2)) {
@@ -97,7 +100,10 @@ void MmcSd::ready() {
             regs[2] |= DRRDY;
         request = regs[2] & DRRDY;
     }
-    if (dma_enabled && !dma_remaining && request) {
+    // The FIFO raises its EDMA event at each level whether or not the command carried DMATRIG: SPRUH79C 25.2.6.1 and
+    // 25.2.7.1 name no condition, and a unit's EDMA is an event ahead after a read by the CPU (Enaga's unit session
+    // 26). Without DMATRIG a write has none at its start (25.2.7.2's note), only once the card has taken data.
+    if (!dma_remaining && request && (dma_enabled || receive || data_position)) {
         dma_remaining = receive ? std::min(size_t(threshold), fifo.size())
                                 : std::min(size_t(threshold), reply.data.size() - data_position - fifo.size());
         dma_request(receive);
@@ -105,12 +111,18 @@ void MmcSd::ready() {
     notify();
 }
 void MmcSd::resume_data() {
-    if (!data_active || data_crc || clocks_left) return;
+    if (!data_active || clocks_left) return;
+    // A full receive FIFO stops the card's clock (25.2.6.1), before a block's CRC too: the last 64 bytes left there
+    // keep DATDNE from coming (unit session 26: DRRDY and TRNDNE, no DATDNE).
+    if (data_crc) {
+        if (reply.write || fifo.size() < 64) clocks_left = 17 + (reply.write ? 32 : 0); // CRC/end and deterministic functional write busy
+        return;
+    }
     if (reply.write ? !fifo.empty() : fifo.size() < 64)
         clocks_left = 8 / ((regs[0] & 4) ? 4 : 1);
 }
 void MmcSd::complete_command() {
-    pending = false; fraction = 0;
+    pending = held = false; fraction = 0;
     uint32_t command = regs[0x30 / 4];
     if ((command & 0x600) && !reply.responds) { regs[2] |= TOUTRS; notify(); return; }
     regs[2] |= RSPDNE;
@@ -162,18 +174,21 @@ void MmcSd::data_clock() {
         if (data_position == reply.data.size()) regs[2] |= 0x1000;
         regs[0x24 / 4]--; data_crc = true;
         if (reply.write) card.state = 7;
-        clocks_left = 17 + (reply.write ? 32 : 0); // CRC/end and deterministic functional write busy
     }
     ready(); resume_data();
 }
-uint32_t MmcSd::read(uint32_t offset, uint32_t size, uint64_t cycle) {
+uint32_t MmcSd::read(uint32_t offset, uint32_t size, uint64_t cycle, bool dma) {
     advance(cycle);
     uint32_t word = offset & ~3u, value;
     if (word > 0x74 || (offset & 3) + size > 4) throw std::runtime_error("unimplemented MMCSD register");
     if (word == 0xc) value = (fifo.empty() && fifo_used ? 0x24 : 0) | (fifo.size() == 64 ? 8 : 0) |
         (!(regs[1] & 0x100) || !clock_running() || (data_active && !clocks_left) ? 2 : 0) | (card.state == 7 ? 1 : 0);
     else if (word == 0x28) {
-        if ((offset & 3) || size != 4 - ((regs[0x74 / 4] >> 3) & 3) || (regs[0x74 / 4] & 3) || fifo.size() < size)
+        bool valid = !(offset & 3) && size == 4 - ((regs[0x74 / 4] >> 3) & 3) && !(regs[0x74 / 4] & 3);
+        // The EDMA served an event from before this transfer: the unit carries on, a burst ahead. What it reads is not
+        // known; 0 here. The CPU's own read of an empty FIFO is still an error.
+        if (dma && valid && fifo.empty()) { empty_dma_reads++; return 0; }
+        if (!valid || fifo.size() < size)
             throw std::runtime_error("MMCSD receive FIFO empty or invalid access width/direction");
         value = 0;
         for (unsigned i = 0; i < size; i++) { value |= uint32_t(fifo.front()) << (i * 8); fifo.pop_front(); }
@@ -220,7 +235,7 @@ void MmcSd::write(uint32_t offset, uint32_t value, uint32_t size, uint64_t cycle
     regs[word / 4] = value;
     if (word == 0) {
         if (value & 1) { data_active = dma_enabled = false; dma_remaining = 0; fifo.clear(); regs[2] = (regs[2] & ~DRRDY) | DXRDY; if (!pending) clocks_left = 0; }
-        if (value & 2) { pending = false; regs[2] &= ~(RSPDNE | TOUTRS); }
+        if (value & 2) { pending = held = false; regs[2] &= ~(RSPDNE | TOUTRS); }
     }
     if (word == 0x74 && (value & 1)) { fifo.clear(); dma_enabled = false; dma_remaining = 0; regs[2] = (regs[2] & ~DRRDY) | DXRDY; }
     if (word == 0x30 && (offset & 3) < 2 && !(regs[0] & 2)) {
@@ -234,10 +249,13 @@ void MmcSd::write(uint32_t offset, uint32_t value, uint32_t size, uint64_t cycle
         clocks_left = 48 + ((value & 0x4000) ? 80 : 0);
         no_timeout = (value & 0x600) && !reply.responds && !(regs[0x14 / 4] & 255);
         if (value & 0x600) clocks_left += reply.responds ? (reply.long_response ? 144 : 56) : (regs[0x14 / 4] & 255);
-        fraction = 0; pending = true;
+        fraction = 0; pending = true; held = false; command_clocks = clocks_left;
         dma_enabled = value & 0x10000; dma_remaining = 0;
         regs[word / 4] &= ~0x10000u; // DMATRIG reads as zero (SPRUH79C Table 25-18).
         if (dma_enabled) ready(); // transmit DMA can prefill before the command response completes
+        // The controller asks for a write's first burst before it knows the card's answer, so a command the card
+        // refuses is fed, and sent, all the same.
+        if (dma_enabled && (value & 0x800) && reply.data.empty() && fifo.empty()) { dma_remaining = regs[0x74 / 4] & 4 ? 64 : 32; dma_request(false); }
     }
     notify();
 }

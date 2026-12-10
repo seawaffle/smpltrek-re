@@ -1985,6 +1985,26 @@ the serialisers and its DMA. From SPRUH79C 23.0.21.3.4 and 23.1.44 to 23.1.48, n
 - `tests/test_board.py` plays and records 32 words at 8 words an event through both FIFOs and gets the same
   words at the same cycles as with one word an event and no FIFO.
 
+## The card controller's EDMA events (2026-12-10)
+
+Enaga's card driver by EDMA worked here and not on a unit: with build `d0f12bf` no transfer completed (commands stuck
+with MMCST0 DRRDY and TRNDNE and no DATDNE). `4219aff` clears the channel's bit in ER before each transfer and works
+(unit session 26: 1.4 million sectors read, 750,000 written). The model was wrong in these ways, now changed:
+
+- **The FIFO raises its EDMA event at each level whether or not the command set DMATRIG**: SPRUH79C 25.2.6.1 and 25.2.7.1
+  name no condition. Table 16-43 has ER latch an event "even when events are disabled", as the EDMA model already did. So a
+  transfer by the CPU leaves the event in ER, and the next DMA read starts a burst early. A write by the CPU raises one
+  only once the card has taken data (25.2.7.2's note: none at its start).
+- **An EDMA read of an empty receive FIFO returns 0** and is counted in `sd_state()["empty_dma_reads"]`; a driver that clears
+  ER keeps it at 0. The CPU's own read of an empty FIFO still stops the run.
+- **A full receive FIFO holds the card's clock before a block's CRC too**, so the 64 bytes a burst-ahead transfer leaves
+  behind keep DATDNE from coming.
+- **A write command is held until its FIFO has data**: a CMD24 that is never fed gets no answer, as on the unit.
+
+With them `d0f12bf` fails here as on the unit (CMD18's read by EDMA ends with an error, DRRDY, TRNDNE, no DATDNE; the driver falls
+back to the CPU) and `4219aff` moves everything by EDMA at 46.5 MHz with no empty read. The card still answers at
+once: its access and programming times are not modelled.
+
 ## Megamodule power-down at IDLE (2026-12-04)
 
 No stock firmware writes PDCCMD (`docs/19-unused-chip-features.md`); this is for firmware that wants the
@@ -2153,3 +2173,4 @@ differently. Each needs the unit to settle.
 
 Unexplained on the unit, and not modelled: one read-back of 4 in M1 (I6); the change of N4's
 pattern after its first 32 interrupts (M3).
+| An EDMA read of the card controller's empty receive FIFO returns 0, and a full FIFO holds back a block's CRC and DATDNE | the unit carried on and showed DRRDY and TRNDNE with no DATDNE (one reading, unit session 26); the value read is not known ([The card controller's EDMA events](#the-card-controllers-edma-events-2026-12-10)) | a driver that starts a DMA read with an old event in ER; stock's doesn't |

@@ -3798,6 +3798,7 @@ int c6_sd_stats(void *handle, uint64_t *fields) {
         auto &c = m->board.mmcsd.card;
         fields[0] = c.image.size(); fields[1] = c.state; fields[2] = c.width; fields[3] = c.commands;
         fields[4] = c.bytes_read; fields[5] = c.bytes_written; fields[6] = c.trace.size(); fields[7] = c.high_speed;
+        fields[8] = m->board.mmcsd.empty_dma_reads;
     });
 }
 int c6_sd_command(void *handle, uint32_t index, uint64_t *cycle, uint32_t *fields) {

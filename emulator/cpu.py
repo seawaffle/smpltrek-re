@@ -1030,10 +1030,11 @@ class CPU:
 
     def sd_state(self):
         self.ensure_open()
-        fields = (C.c_uint64 * 8)()
+        fields = (C.c_uint64 * 9)()
         self.checked(self.lib.c6_sd_stats(self.handle, fields))
         result = dict(zip(("size", "state", "bus_width", "commands", "bytes_read", "bytes_written", "trace_length"), fields))
         result["high_speed"] = bool(fields[7])
+        result["empty_dma_reads"] = fields[8]   # words the EDMA took from an empty receive FIFO: an event too early
         result["present"] = bool(result["size"])
         result["trace"] = []
         for index in range(result.pop("trace_length")):
