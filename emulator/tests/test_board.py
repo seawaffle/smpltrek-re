@@ -451,13 +451,16 @@ class Board(unittest.TestCase):
             expected = bytes((255 - i) & 255 for i in range(512))
             self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 6)
             self.put(cpu, base + 0x20, 1)
-            self.sd_command(cpu, base, 24, 7 * 512, 0xaa00)
-            for chunk in range(8):
-                if chunk:  # the command helper has already observed/cleared the initial DXRDY
-                    self.assertTrue(self.get(cpu, base + 8) & 0x200)
+            def fill(chunk):
                 for word in range(16):
                     self.put(cpu, base + 0x2c, int.from_bytes(expected[chunk * 64 + word * 4:chunk * 64 + word * 4 + 4], "little"))
                 self.assertFalse(self.get(cpu, base + 8) & 0x200)
+            fill(0)                                          # the first 64 bytes before the command
+            self.sd_command(cpu, base, 24, 7 * 512, 0x2a00)
+            for chunk in range(8):
+                if chunk:
+                    self.assertTrue(self.get(cpu, base + 8) & 0x200)
+                    fill(chunk)
                 cpu.run(64 * 8)
             self.assertEqual(cpu.sd_read(7 * 512, 512), bytes(512))
             self.assertEqual(cpu.sd_state()["state"], 7)
@@ -470,6 +473,93 @@ class Board(unittest.TestCase):
             self.assertEqual(cpu.sd_read(7 * 512, 512), expected)
             self.assertEqual(self.sd_command(cpu, base, 13, 0x10000), 0x900)
 
+    def test_sd_write_command_is_held_until_its_fifo_has_data(self):
+        # Enaga's unit session 2: CMD24 sent first and never fed gets no answer, not even a time-out. Fed, it goes out.
+        with self.machine() as cpu:
+            cpu.sd_load(bytes(2 * 1024 * 1024))
+            base = self.identify_sd(cpu)
+            self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 6)
+            self.put(cpu, base + 0x20, 1)
+            self.get(cpu, base + 8)
+            self.put(cpu, base + 0x34, 7 * 512); self.put(cpu, base + 0x30, 24 | 0xaa00)
+            cpu.run(1_000_000)
+            self.assertEqual(self.get(cpu, base + 8) & ~0x200, 0)
+            for _ in range(16):
+                self.put(cpu, base + 0x2c, 0x01020304)
+            cpu.run(104 * 4 - 1)
+            self.assertEqual(self.get(cpu, base + 8) & 4, 0)
+            cpu.run(1)
+            self.assertEqual(self.get(cpu, base + 8) & 4, 4)
+
+    def sd_read_by_cpu(self, cpu, base, sector):
+        output = bytearray()
+        self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 4)
+        self.put(cpu, base + 0x20, 1)
+        self.sd_command(cpu, base, 17, sector * 512, 0xa200)
+        for _ in range(8):
+            cpu.run(64 * 8)
+            for _ in range(16):
+                output += cpu.read(base + 0x28, 4)
+        cpu.run(17 * 4)
+        self.assertEqual(self.get(cpu, base + 8) & 1, 1)
+        return bytes(output)
+
+    def test_sd_events_of_a_read_by_the_cpu_stay_in_er_and_put_the_next_dma_read_a_burst_ahead(self):
+        # Enaga's unit session 26: a CPU read (no DMATRIG) leaves event 16 in ER though its channel is off. An EDMA
+        # read armed without clearing it takes 64 bytes before there are any and stops a burst early: DRRDY and
+        # TRNDNE, never DATDNE. With ECR written first it completes.
+        expected = bytes((i * 29 + i // 512 + 7) & 255 for i in range(1024))
+        for clear, eager in ((False, False), (False, True), (True, False), (True, True)):
+            with self.subTest(clear=clear, eager=eager), self.machine() as cpu:
+                cpu.board_eager_polling(eager)
+                image = bytearray(2 * 1024 * 1024); image[5 * 512:7 * 512] = expected
+                cpu.sd_load(image)
+                base = self.identify_sd(cpu)
+                self.enable_module(cpu, 0x01c10000, 0)
+                cpu.map(0x4000, 8192, 3)
+                self.assertEqual(self.get(cpu, 0x01c01000) & 0x10000, 0)
+                self.assertEqual(self.sd_read_by_cpu(cpu, base, 5), expected[:512])
+                self.assertEqual(self.get(cpu, 0x01c01000) & 0x10000, 0x10000)     # ER
+                self.assertEqual(self.get(cpu, 0x01c00300) & 0x10000, 0x10000)     # EMR: eight events, none taken
+                self.put(cpu, 0x01c00308, 0x10000)
+                if clear:
+                    self.put(cpu, 0x01c01008, 0x10000)
+                for i, value in enumerate([0x110004, base + 0x28, 16 << 16 | 4, 0x5000, 0x40000, 0xffff, 0x400000, 16]):
+                    self.put(cpu, 0x01c04200 + i * 4, value)
+                self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 4)
+                self.put(cpu, base + 0x20, 2)
+                self.put(cpu, 0x01c01030, 0x10000)
+                cpu.run(1)
+                self.sd_command(cpu, base, 18, 5 * 512, 0x1a200)
+                cpu.run(100_000)
+                self.assertEqual(self.get(cpu, 0x01c01068) & 0x10000, 0x10000)     # the set is used up either way
+                status = self.get(cpu, base + 8)
+                if clear:
+                    self.assertEqual(status & 0x1401, 0x1001)
+                    self.assertEqual(cpu.read(0x5000, 1024), expected)
+                    self.assertEqual(cpu.sd_state()["empty_dma_reads"], 0)
+                else:
+                    self.assertEqual(status, 0x1400)
+                    self.assertEqual(cpu.read(0x5040, 960), expected[:960])
+                    self.assertEqual(cpu.sd_state()["empty_dma_reads"], 16)
+                    with self.assertRaisesRegex(ValueError, "FIFO empty"):         # by the CPU still an error
+                        for _ in range(17):
+                            cpu.read(base + 0x28, 4)
+
+    def test_sd_write_by_the_cpu_leaves_its_events_in_er(self):
+        with self.machine() as cpu:
+            cpu.sd_load(bytes(2 * 1024 * 1024))
+            base = self.identify_sd(cpu)
+            self.enable_module(cpu, 0x01c10000, 0)
+            self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 6)
+            self.put(cpu, base + 0x20, 1)
+            for _ in range(16):
+                self.put(cpu, base + 0x2c, 0)
+            self.sd_command(cpu, base, 24, 7 * 512, 0x2a00)
+            self.assertEqual(self.get(cpu, 0x01c01000) & 0x20000, 0)   # none at the start (SPRUH79C 25.2.7.2)
+            cpu.run(64 * 8)
+            self.assertEqual(self.get(cpu, 0x01c01000) & 0x20000, 0x20000)
+
     def test_sd_pinmux_timeout_address_errors_and_unsupported_commands(self):
         with self.machine() as cpu:
             cpu.sd_load(bytes(2 * 1024 * 1024))
@@ -481,6 +571,8 @@ class Board(unittest.TestCase):
             self.assertEqual(cpu.sd_state()["commands"], 0)
             base = self.identify_sd(cpu)
             self.assertTrue(self.sd_command(cpu, base, 17, 1, 0xa200) & (1 << 30))
+            self.put(cpu, base + 0x74, 1); self.put(cpu, base + 0x74, 6)
+            self.put(cpu, base + 0x2c, 0)                    # a write command goes out only once its FIFO has data
             self.assertTrue(self.sd_command(cpu, base, 24, 2 * 1024 * 1024, 0xaa00) & (1 << 31))
             with self.assertRaisesRegex(ValueError, "unsupported SD command 32"):
                 self.put(cpu, base + 0x30, 0x220)
@@ -1749,6 +1841,37 @@ class Board(unittest.TestCase):
         self.assertEqual(stalls(False), 0)          # three stores: the buffer never fills
         self.assertGreater(stalls(True), 0)         # the second load misses L1D while three entries drain
 
+    def test_cache_model_counts_two_accesses_of_a_packet_that_share_an_l1d_bank(self):
+        # SPRUFK5A 3.3.6.1. a4 and b4 point into lines L1D holds, 64 bytes apart (the same bank); MISS is in neither
+        # cache, 32 KiB away. Each case is one packet: its two accesses, and the conflicts it counts.
+        BASE, MISS = 0xc0000000, 0xc0008000
+        cases = [(["ldw .D1T1 *+a4(0),a6", "ldw .D2T2 *+b4(0),b6"], 1),      # two reads of one bank
+                 (["ldw .D1T1 *+a4(0),a6", "ldw .D2T2 *+b4(4),b6"], 0),      # of different banks
+                 (["ldw .D1T1 *+a4(0),a6", "ldw .D2T2 *+b5(0),b6"], 0),      # of the same word
+                 (["lddw .D1T1 *+a4(0),a7:a6", "ldw .D2T2 *+b4(4),b6"], 1),  # a doubleword uses two banks
+                 (["lddw .D1T1 *+a4(0),a7:a6", "ldw .D2T2 *+b4(8),b6"], 0),
+                 (["ldw .D1T1 *+a4(0),a6", "stw .D2T2 b6,*+b4(0)"], 1),      # a read and a write
+                 (["ldw .D1T1 *+a4(0),a6", "stw .D2T2 b6,*+b5(0)"], 1),      # even of the same word
+                 (["stw .D1T1 a6,*+a4(0)", "stw .D2T2 b6,*+b4(0)"], 1),      # two writes
+                 (["ldw .D1T1 *+a4(0),a6", "stw .D2T2 b6,*+b7(0)"], 0)]      # the store misses L1D: the write buffer
+        for texts, conflicts in cases:
+            with self.subTest(texts=texts), CPU(self.work, decode=False) as cpu:
+                cpu.enable_board()
+                cpu.map(BASE, 1 << 16, 3); cpu.map(0x1000, 4096, 7)
+                packets = [["ldw .D1T1 *+a4(0),a6"], ["ldw .D2T2 *+b4(0),b6"], ["nop 5"], texts, ["nop 5"]]
+                at = 0x1000
+                for texts_of in packets:
+                    end = at + 4 * len(texts_of)
+                    cpu.install(at, end, False, 0x1000, 32,
+                                (Instruction * len(texts_of))(*(instruction(at + 4 * i, text) for i, text in enumerate(texts_of))))
+                    at = end
+                self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840040, 4); self.put(cpu, 0x01848300, 1)
+                cpu.reset(0x1000, return_address=None)
+                for name, value in (("a4", BASE), ("b4", BASE + 64), ("b5", BASE), ("b7", MISS)): cpu.set_register(name, value)
+                cpu.cache_model()
+                cpu.run(10)
+                self.assertEqual(cpu.cache_model_stats()["total"]["bank_conflicts"], conflicts)
+
     def test_cache_model_counts_l1p_misses_and_those_out_of_sequence(self):
         # L1P is direct-mapped, 32 KiB of 32-byte lines: 0xc0000000 and 0xc0008000 share a line. Two lines in a row,
         # then a branch to 0xc0008000, which returns: three misses, of which the first and the branch target are out
@@ -1850,9 +1973,7 @@ class Board(unittest.TestCase):
             self.assertEqual((inside["loads"], inside["l2_load_misses"]), (4, 1))
             costs = dict(l1d_load_miss=10, l1d_store_miss=0, l2_load_miss=200, l2_store_miss=150, l2_writeback=50)
             self.assertEqual(cache_report.estimate(inside, costs), 200)   # one load that missed both: charged once
-            self.assertEqual(cache_report.estimate(inside), 147)          # at the costs measured on a unit
-            # The fitted costs add 0.36 a store of any kind.
-            self.assertEqual(cache_report.estimate(inside, cache_report.FITTED_COSTS), 147 + 0.36 * inside["stores"])
+            self.assertEqual(cache_report.estimate(inside), 138)          # at the costs measured on a unit
             report = cache_report.text(stats, table, interrupt=4, costs=costs)
             self.assertIn("in CPU interrupt 4", report); self.assertIn("handler", report); self.assertNotIn("main", report)
             cpu.cache_model()                                     # again while on: empty counts, as documented

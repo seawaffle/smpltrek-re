@@ -26,6 +26,12 @@
 // waits come to 2.2 to 2.8 a store and the estimate falls further below the unit than with a flat 5.3 a store
 // (unit session 22 against this model, 2026-12-07), so cache_report charges them only in BUFFER_COSTS.
 //
+// L1D's banks (3.3.6.1, 3.5.1): eight of 32 bits, picked by address bits 4-2, one access each a cycle. Two accesses
+// of one execute packet that need the same bank cost the chip a cycle, counted in `bank_conflicts` (on the second
+// access) except where the manual says there is none: two reads or two writes of the same word, a store that misses
+// L1D, and a non-aligned access. Charged one cycle each, they bring 14 more of the 89 figures of Enaga's BENCH to
+// within 4 cycles or 0.3% of the unit (session 26, 2026-12-10), most of them exactly.
+//
 // L1P, the program cache (SPRUFK5A chapter 2): direct-mapped, 32-byte lines (a fetch packet each), its size the
 // guest's L1PCFG mode. Each packet the CPU issues outside a loop buffer reads the lines it spans; a line L1P lacks
 // is read from L2, which allocates it as it would a data read (so code and data share L2 here as on the chip).
@@ -41,7 +47,7 @@ class CacheModel {
 public:
     struct Row { uint64_t loads = 0, stores = 0, l1d_load_misses = 0, l1d_store_misses = 0, l2_load_misses = 0,
                           l2_store_misses = 0, l2_writebacks = 0, uncached = 0, write_buffer_stalls = 0,
-                          l1p_misses = 0, l1p_branch_misses = 0, l1p_l2_misses = 0, l1p_l2_branch_misses = 0; };
+                          l1p_misses = 0, l1p_branch_misses = 0, l1p_l2_misses = 0, l1p_l2_branch_misses = 0, bank_conflicts = 0; };
 private:
     struct Level {
         unsigned ways, shift; uint32_t sets = 0;
@@ -103,6 +109,14 @@ private:
         if (last > t) { row.write_buffer_stalls += last - t; buffer_waited += last - t; }
         buffer_used = 0;
     }
+    // The packet's earlier access, if it used L1D's banks: both accesses of a packet carry the same `now`.
+    uint64_t bank_time = UINT64_MAX; uint32_t bank_address = 0, bank_size = 0, banks = 0; bool bank_store = false;
+    void bank(Row &row, uint32_t address, uint32_t size, bool store, uint64_t now) {
+        if (address % size || !cacheable[address >> 24] || (store && !l1d.find(address))) return;
+        const uint32_t used = (size == 8 ? 3u : 1u) << (address >> 2 & 7), wide = std::max(size, bank_size) == 8 ? 3 : 2;
+        if (now == bank_time && used & banks && !(store == bank_store && address >> wide == bank_address >> wide)) row.bank_conflicts++;
+        bank_time = now; bank_address = address; bank_size = size; banks = used; bank_store = store;
+    }
     void line(Row &row, uint32_t at, bool store, uint64_t now) {
         bool internal = l2_ram && ((at >= 0x00800000u && at < 0x00840000u) || (at >= 0x11800000u && at < 0x11840000u));
         if (!internal && !cacheable[at >> 24]) { row.uncached++; return; }
@@ -131,12 +145,13 @@ public:
     void l1d_mode(uint32_t mode) { l1d.resize(l1d_bytes(mode)); }
     void l2_mode(uint32_t mode) { l2.resize(l2_bytes(mode)); l2_ram = l2_bytes(mode) < 262144; }
     void l1p_mode(uint32_t mode) { l1p.resize(l1d_bytes(mode)); } // L1P's sizes are L1D's (SPRUFK5A 2.4)
-    void clear() { fetched = missed = UINT32_MAX; rows.clear(); lost_lines = lost_bytes = 0; lost.clear(); buffer_used = 0; buffer_waited = 0; }
+    void clear() { fetched = missed = UINT32_MAX; bank_time = UINT64_MAX; rows.clear(); lost_lines = lost_bytes = 0; lost.clear(); buffer_used = 0; buffer_waited = 0; }
     // `interrupt` is the CPU interrupt the access ran in (the outermost, if they nest), 0 outside any.
     // `now`: the CPU's cycle count, for the write buffer.
     void access(uint32_t pc, uint32_t interrupt, uint32_t address, uint32_t size, bool store, uint64_t now = 0) {
         Row &row = rows[uint64_t(interrupt) << 32 | pc];
         ++(store ? row.stores : row.loads);
+        bank(row, address, size, store, now);
         uint32_t last = (address + size - 1) & ~63u;
         for (uint32_t at = address & ~63u;; at += 64) { line(row, at, store, now); if (at == last) break; }
     }

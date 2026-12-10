@@ -1747,23 +1747,24 @@ Enaga or stock.
 
 `cache_report.estimate(counts, costs)` turns counts into the cycles they would add on the chip; the emulator
 itself still charges none. `cache_report.UNIT_COSTS` are **measured on a SmplTrek** (Enaga's unit sessions 17, 20
-and 21, 2026-12-05 to 07: timed loops in cacheable DDR, TSCL; each cost is the unit's figure less the same loop's
-cycles here, where no miss is charged). Updated 2026-12-07 after session 21; the session 17 set was 13, 0, 138, 129
-and 58.
+to 26, 2026-12-05 to 10: timed loops in cacheable DDR, TSCL; each cost is the unit's figure less the same loop's
+cycles here, where no miss is charged). Corrected 2026-12-10 after session 26: sessions 19 to 25 ran with the unit's USB
+audio open, which raised their DDR and program-cache figures (below).
 
 | Access | Cycles on the unit | Charged by `estimate` |
 |---|---|---|
 | a load that hits L1D | 5.0 to 5.1 | nothing: the emulator's own cost |
 | a load that misses L1D, served by L2 | 18.0 dependent (s17, s21); 8.1 eight in flight (s21) | 13 (the dependent figure) |
-| a load that misses L2, served by DDR | 143.1, 152.5, 151.5 dependent; 153.0 independent (s21) | 147 |
-| the same, replacing a written L2 line | 200.8, 210.3, 210.0 | 147, and 58 for the writeback |
+| a load that misses L2, served by DDR | 143.1 (s17), 143.4 (s26) dependent; 143.0 independent (s26) | 138 |
+| the same, replacing a written L2 line | 200.8 (s17), 200.6 (s26) | 138, and 58 for the writeback |
 | a store that misses L1D and hits L2 | 6.3 a word store (s21; 1.0 here) | 5.3 |
 | a store missing both, replacing a clean line | 160.9, 161.1 (s20, s21) | 129 (31 too little) |
 | stores missing both, three in four replacing a written line | 187.1 (s17) | 129, and 58 for the writeback |
 | code that misses L1P, in sequence | nothing measurable (s23, s24) | nothing |
-| a call into code L1P doesn't hold, out of sequence | about 23 a call (s24, s25; 16.4 for 2-packet functions) | 23 a `l1p_branch_misses` |
-| the same, missing L2 too | 311 more (s25) | 311 more a `l1p_l2_branch_misses` |
+| a call into code L1P doesn't hold, out of sequence | 16.2 to 17.6 a call (s26) | 17 a `l1p_branch_misses` |
+| the same, missing L2 too | 297 more (s26) | 297 more a `l1p_l2_branch_misses` |
 | code that misses L2, in sequence | not measured | nothing |
+| two accesses of a packet in one L1D bank | 1 (s26, and SPRUFK5A 3.3.6.1) | 1 a `bank_conflicts` |
 
 L2 hits overlap when loads don't depend on each other; L2 misses don't overlap at all. The store miss is kept at 129
 plus 58 rather than 160 plus 58 because the rings app (below), whose store misses replace written lines, comes out
@@ -1922,6 +1923,44 @@ With the code L2 cost CAPACITY comes out 3.7 to 4.7% below the unit with `UNIT_C
 `cpu.cache_model()` called while the model is already on now empties the caches and counts as documented; before, it
 kept them, so a second measurement in one emulation summed with the first.
 
+**Unit session 26 (2026-12-10): USB audio was in the older figures, and L1D bank conflicts.** This corrects the costs
+and the conclusions above that rest on them.
+
+*USB audio.* `memcost`'s runs of more than about 43,000 cycles all came out about 2,850 cycles shorter than in session 25
+(`branch_spread` 2,867, `call_packed8` 2,816, `call_spread8` 2,867, the runs of 30,720 cycles or less unchanged), and
+the long DDR figures 7 to 8% lower. Windows had the unit's USB audio open in session 25 and not in 26: the unit's status
+counted 16 USB interrupts a millisecond (two every 125 us) against none. A run longer than the gap between two pairs
+can't avoid them, so the least of several runs still has one. Session 17, also without USB audio, read a DDR load at
+143.1, where session 26 reads 143.4 and sessions 20 to 25 151 to 155. That `memcost`'s 2,850 is more than the 1,900 cycles
+the unit counts inside the two handlers would be the entry and exit code missing the caches the test has just filled;
+this part is inferred. The corrected costs: an L2 load miss 138 (was 147), a call into code L1P lacks 17 (23), one L2 lacks
+too 297 more (311). Functions of 2, 4 and 8 packets now cost 16.2, 17.6 and 17.1 a call, and `call_packed8`'s
+unexplained 6.0 a call is 0.5.
+
+*Bank conflicts.* L1D has eight 32-bit banks, and two accesses of one execute packet that need the same one cost a cycle
+(SPRUFK5A 3.3.6.1, with the exceptions listed there). The model counts them as `bank_conflicts`. Charged one cycle each
+in a trial, they take the figures of Enaga's BENCH (cl6x) within 4 cycles or 0.3% of the unit from 47 of 89 to 61, most
+of the new ones exactly: `saturator` 4,091 here, 194 conflicts, 4,285 on the unit; `compressor_stereo` 3,833, 4,026, 4,026;
+`ramp_stereo_add` 288, 416, 416. The largest left are stores that miss L1D: `flanger` (4,145 here) is 4,405 with
+its conflicts, 5,014 with 5.3 a store miss too, and 5,217 on the unit. `tan_pi_buffer`, `sqrt_buffer` and
+the sample players stay 5 to 12% below the unit and aren't explained.
+
+*CAPACITY's missing 4 to 5% is USB audio's share.* With the corrected costs and the conflicts (1,170 to 1,370 a block, most
+in the reverb) the estimate is still below the unit, by the share in the last column. Session 20 had USB audio
+open, its handlers may interrupt the audio callback, and the unit's own counters put them at 3.1 to 4.0% of the time. So
+nothing fitted is needed, and `FITTED_COSTS` (0.36 a store) is gone. A CAPACITY run with the unit's USB audio closed should
+read the estimate column; that hasn't been done.
+
+| Size | Here | Estimate | Unit (USB audio open) | Unit's share left over |
+|---|---|---|---|---|
+| 4 x 4 | 113,595 | 147,094 | 152,247 | 3.4% |
+| 10 x 0 | 98,528 | 126,975 | 129,958 | 2.3% |
+| 10 x 2 | 139,533 | 180,326 | 187,293 | 3.7% |
+| 10 x 4 | 179,580 | 230,060 | 239,005 | 3.7% |
+| 10 x 8 | 260,194 | 331,239 | 345,000 | 4.0% |
+| 16 x 4 | 245,540 | 313,217 | 327,167 | 4.3% |
+| 10 x 12 | 340,737 | 431,302 | 446,945 | 3.5% |
+
 ### What reaches memory (2026-12-05)
 
 The emulator's memory is always coherent, so a guest that forgets to write a cache back, or invalidates what
@@ -1945,6 +1984,26 @@ the PRUs are not checked.
   its own cache sizes, so it relies on the bootloader's L1DCFG = 3 (16 KiB of cache, 16 KiB of RAM; measured,
   M1 bench B1). Every one of the thirteen updates has such a record.
 - The stock checks start from the bootloader's cache state and are unchanged.
+
+## The card controller's EDMA events (2026-12-10)
+
+Enaga's card driver by EDMA worked here and not on a unit: with build `d0f12bf` no transfer completed (commands stuck
+with MMCST0 DRRDY and TRNDNE and no DATDNE). `4219aff` clears the channel's bit in ER before each transfer and works
+(unit session 26: 1.4 million sectors read, 750,000 written). The model was wrong in these ways, now changed:
+
+- **The FIFO raises its EDMA event at each level whether or not the command set DMATRIG**: SPRUH79C 25.2.6.1 and 25.2.7.1
+  name no condition. Table 16-43 has ER latch an event "even when events are disabled", as the EDMA model already did. So a
+  transfer by the CPU leaves the event in ER, and the next DMA read starts a burst early. A write by the CPU raises one
+  only once the card has taken data (25.2.7.2's note: none at its start).
+- **An EDMA read of an empty receive FIFO returns 0** and is counted in `sd_state()["empty_dma_reads"]`; a driver that clears
+  ER keeps it at 0. The CPU's own read of an empty FIFO still stops the run.
+- **A full receive FIFO holds the card's clock before a block's CRC too**, so the 64 bytes a burst-ahead transfer leaves
+  behind keep DATDNE from coming.
+- **A write command is held until its FIFO has data**: a CMD24 that is never fed gets no answer, as on the unit.
+
+With them `d0f12bf` fails here as on the unit (CMD18's read by EDMA ends with an error, DRRDY, TRNDNE, no DATDNE; the driver falls
+back to the CPU) and `4219aff` moves everything by EDMA at 46.5 MHz with no empty read. The card still answers at
+once: its access and programming times are not modelled.
 
 ## EDMA3_0's queues and transfer controllers; TIM34 (2026-12-04)
 
@@ -1984,6 +2043,26 @@ the serialisers and its DMA. From SPRUH79C 23.0.21.3.4 and 23.1.44 to 23.1.48, n
   enabling a FIFO with another value stops the run.
 - `tests/test_board.py` plays and records 32 words at 8 words an event through both FIFOs and gets the same
   words at the same cycles as with one word an event and no FIFO.
+
+## The card controller's EDMA events (2026-12-10)
+
+Enaga's card driver by EDMA worked here and not on a unit: with build `d0f12bf` no transfer completed (commands stuck
+with MMCST0 DRRDY and TRNDNE and no DATDNE). `4219aff` clears the channel's bit in ER before each transfer and works
+(unit session 26: 1.4 million sectors read, 750,000 written). The model was wrong in these ways, now changed:
+
+- **The FIFO raises its EDMA event at each level whether or not the command set DMATRIG**: SPRUH79C 25.2.6.1 and 25.2.7.1
+  name no condition. Table 16-43 has ER latch an event "even when events are disabled", as the EDMA model already did. So a
+  transfer by the CPU leaves the event in ER, and the next DMA read starts a burst early. A write by the CPU raises one
+  only once the card has taken data (25.2.7.2's note: none at its start).
+- **An EDMA read of an empty receive FIFO returns 0** and is counted in `sd_state()["empty_dma_reads"]`; a driver that clears
+  ER keeps it at 0. The CPU's own read of an empty FIFO still stops the run.
+- **A full receive FIFO holds the card's clock before a block's CRC too**, so the 64 bytes a burst-ahead transfer leaves
+  behind keep DATDNE from coming.
+- **A write command is held until its FIFO has data**: a CMD24 that is never fed gets no answer, as on the unit.
+
+With them `d0f12bf` fails here as on the unit (CMD18's read by EDMA ends with an error, DRRDY, TRNDNE, no DATDNE; the driver falls
+back to the CPU) and `4219aff` moves everything by EDMA at 46.5 MHz with no empty read. The card still answers at
+once: its access and programming times are not modelled.
 
 ## Megamodule power-down at IDLE (2026-12-04)
 
@@ -2060,14 +2139,13 @@ channel every 100 ms. Over 400 blocks, with no underrun:
   with a click); the USB send 23 (no host attached); `audio_render_main`'s own code 17,800.
 - A preview from SAMPLE POOL (the file player through the resampler) costs 13,600 a block, 6,900 of it the
   resampler (a 48 kHz file). It was timed with the sequencer stopped: the pool page's preview stopped playback here.
-- `stock_capacity.py heavy --cache` runs the cache model too. At the unit's costs (`UNIT_COSTS` after session 25)
-  the misses in interrupt 5 would add about 144,300 cycles a block, so about 771,200 (77.7%) on average; with
-  `FITTED_COSTS` ("Data cache model" above) about 170,600, so about 797,500 (80.4%). 5,590 stores a block miss L1D
-  and hit L2. Stock's code is much larger than CAPACITY's: 1,832 L1P misses a block, 430 of them out of sequence
-  (9,900 cycles), 88 of those missing L2 too (27,400), and it displaces data from L2 (271 data L2 load misses a
-  block, 178 before the model had L1P; about 18,900 cycles with the extra store misses and writebacks). 104 code
-  fetches in sequence miss L2 and are charged nothing. (Session 24's costs: 117,000 and 75.0%; before L1P: 88,200
-  and 72.1%; session 17's costs: 57,400 and 69%.)
+- `stock_capacity.py heavy --cache` runs the cache model too. At the unit's costs (`UNIT_COSTS` after session 26)
+  the misses and bank conflicts in interrupt 5 would add about 146,200 cycles a block, so about 773,100 (77.9%) on
+  average. 5,590 stores a block miss L1D and hit L2, and 8,120 packets have a bank conflict. Stock's code is much larger
+  than CAPACITY's: 1,832 L1P misses a block, 430 of them out of sequence (7,300 cycles), 88 of those missing L2 too
+  (26,200), and it displaces data from L2 (271 data L2 load misses a block, 178 before the model had L1P). 104 code
+  fetches in sequence miss L2 and are charged nothing. (Session 25's costs: 77.7%; session 24's: 75.0%; before L1P:
+  72.1%; session 17's: 69%.)
 - `stock_capacity.py effects` selects each of the 36 rack effects alone on the FUNK drum project (60 blocks each).
   The cost of `process`, cycles a block (min / mean / max):
 
@@ -2143,6 +2221,7 @@ differently. Each needs the unit to settle.
 | At or above the trigger level a UART's receiver time-out raises its event again, and IIR reads data-ready | SPRUH79C Table 30-11: "the interrupt is asserted again"; how that reaches the interrupt controller is not stated ([UART receiver time-out](#uart-receiver-time-out-and-stopping-at-an-event-2026-12-04)) | a firmware that leaves the FIFO at its trigger level for four character times; none seen |
 | TSCL does not count during the 667 cycles a megamodule takes to wake | the wake-up time is measured (unit session 17); what TSCL does in it is not ([Megamodule power-down](#megamodule-power-down-at-idle-2026-12-04)) | a firmware that sets MEGPD and times with TSCL across a sleep, by under 2 us a sleep |
 | A UART raises EDMA events only with FCR's DMAMODE1 set, and a receive event only when the FIFO's level rises to the trigger level (not again while it stays at or above it) | SPRUH79C 30.2.9 says "every time the trigger level is reached" and 30.3.5 says always to write DMAMODE1 = 1; what the chip does with it clear is not stated. Stock writes it 0 and uses interrupts | a firmware that takes UART data by EDMA with DMAMODE1 clear, or whose transfer leaves bytes in the FIFO |
+| An EDMA read of the card controller's empty receive FIFO returns 0, and a full FIFO holds back a block's CRC and DATDNE | the unit carried on and showed DRRDY and TRNDNE with no DATDNE (one reading, unit session 26); the value read is not known ([The card controller's EDMA events](#the-card-controllers-edma-events-2026-12-10)) | a driver that starts a DMA read with an old event in ER; stock's doesn't |
 | An EDMA transfer request for a transfer controller whose PSC module is not enabled waits until it is, and is recorded as a PSC violation | SPRUH79C 16.2.11 gives the queue-to-controller mapping; what happens with the controller's clock off is not stated ([EDMA3_0's queues](#edma3_0s-queues-and-transfer-controllers-tim34-2026-12-04)) | a firmware that moves a channel to Q1 without enabling TC1, or uses EDMA with TC0 off; none seen |
 | A period written to a running timer applies at once | the unit kept its period through 4,096 writes (M3 N4); when it takes one up is not known | none of the stock images in the stock checks; the diagnostic image's N4 |
 | The delay from an interrupt's request to its handler follows the core's own rule | on the unit it varies with the loop position by up to five cycles in another pattern (M3 N3: a repeat of six where the core gives five); period and loop length agree | code that depends on the exact cycle of an interrupt |
@@ -2153,3 +2232,4 @@ differently. Each needs the unit to settle.
 
 Unexplained on the unit, and not modelled: one read-back of 4 in M1 (I6); the change of N4's
 pattern after its first 32 interrupts (M3).
+| An EDMA read of the card controller's empty receive FIFO returns 0, and a full FIFO holds back a block's CRC and DATDNE | the unit carried on and showed DRRDY and TRNDNE with no DATDNE (one reading, unit session 26); the value read is not known ([The card controller's EDMA events](#the-card-controllers-edma-events-2026-12-10)) | a driver that starts a DMA read with an old event in ER; stock's doesn't |

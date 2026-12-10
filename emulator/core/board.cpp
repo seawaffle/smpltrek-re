@@ -942,7 +942,7 @@ uint32_t Board::read(uint32_t address, uint32_t size, uint64_t cycle, uint32_t p
         return value;
     }
     if (address >= MMCSD && address < MMCSD + 0x78) {
-        uint32_t value = mmcsd.read(address - MMCSD, size, cycle);
+        uint32_t value = mmcsd.read(address - MMCSD, size, cycle, pc == 0xfffffff0);
         if (trace) record(address, value, size, false, cycle, pc);
         return value;
     }
