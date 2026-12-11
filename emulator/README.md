@@ -1961,6 +1961,29 @@ read the estimate column; that hasn't been done.
 | 16 x 4 | 245,540 | 313,217 | 327,167 | 4.3% |
 | 10 x 12 | 340,737 | 431,302 | 446,945 | 3.5% |
 
+**Ceremony's BENCH, and L1P misses in sequence (2026-12-11).** Ceremony (an Enaga app, 508 KiB, v0.2.0) played its three
+BENCH cases on a unit at 1.59 to 1.68 times the emulator's mean load. Its audio path doesn't fit L1P: about 2,000 L1P
+misses a block, 1,800 of them in sequence, against CAPACITY's 520.
+
+- The model now counts `l1p_sequence_stalls`: for a miss on the line after the one fetched before, 6 cycles less
+  those since that line was first issued. That is SPRUFK5A 2.7.2 and Table 2-13 (L2 cache): nothing at one instruction
+  a cycle, as sessions 23 and 24 timed, and 5 cycles for a fetch packet that is one execute packet.
+- `cache_report.MANUAL_COSTS` is `UNIT_COSTS` plus one cycle each. It is from the manual, not timed on a unit, so
+  `UNIT_COSTS` is unchanged.
+- The release package, simulated here, 600 blocks a case (mean load in percent of the block):
+
+| Case | Here | Plus `UNIT_COSTS` | Plus `MANUAL_COSTS` | Unit | Unit over the last |
+|---|---|---|---|---|---|
+| DEFLT | 14.0 | 18.1 | 18.9 | 22.1 | 1.17 |
+| FX | 14.9 | 19.9 | 20.7 | 24.5 | 1.18 |
+| STRES | 20.4 | 29.0 | 29.7 | 34.3 | 1.15 |
+
+- **Not explained:** the 16,000 to 23,000 cycles a block left, nearly the same in every case. Whether the unit's USB
+  audio was open is not known; open, it reads 0.6 to 0.8 points more here.
+- Charged, the misses also give a spread the emulator's own load doesn't have: every 37 or 38 blocks (the screen
+  frame, 50 ms) the audio interrupt's estimate is 15,000 to 20,000 cycles higher. Peak over mean is 1.18 against the
+  unit's 1.34 to 1.42.
+
 ### What reaches memory (2026-12-05)
 
 The emulator's memory is always coherent, so a guest that forgets to write a cache back, or invalidates what

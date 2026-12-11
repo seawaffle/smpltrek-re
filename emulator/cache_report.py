@@ -99,6 +99,10 @@ ASSUMED_COSTS = UNIT_COSTS   # the name before the costs were measured
 # 12.9% below the unit (the flat cost: 5.2 to 6.5%, at the costs of 2026-12-07), because stores scattered among other work, which never fill
 # the buffer, still cost the unit about as much as a burst. It does better on the rings app's scattered layout.
 BUFFER_COSTS = dict(UNIT_COSTS, l1d_store_miss=0, write_buffer_stall=1)
+# UNIT_COSTS and what the manual says a miss of L1P in sequence costs dense code (SPRUFK5A 2.7.2, Table 2-13: the
+# model's `l1p_sequence_stalls`, core/cache.h). Not timed on a unit: sessions 23 and 24 timed only code of one
+# instruction a cycle, where it is nothing here too.
+MANUAL_COSTS = dict(UNIT_COSTS, l1p_sequence_stall=1)
 
 
 def estimate(counts, costs=UNIT_COSTS):
@@ -107,7 +111,7 @@ def estimate(counts, costs=UNIT_COSTS):
     also an L1D miss in the counts, and is charged only as the L2 miss. An optional `store` cost is charged for
     every store, `write_buffer_stall` for each cycle of `write_buffer_stalls`
     (BUFFER_COSTS), `l1p_branch_miss`, `l1p_l2_miss` and `l1p_l2_branch_miss` for the program cache's counts, and
-    `bank_conflict` for L1D's."""
+    `bank_conflict` for L1D's, `l1p_sequence_stall` for each cycle of `l1p_sequence_stalls` (MANUAL_COSTS)."""
     l2_loads, l2_stores = counts["l2_load_misses"], counts["l2_store_misses"]
     return ((counts["l1d_load_misses"] - l2_loads) * costs["l1d_load_miss"] +
             (counts["l1d_store_misses"] - l2_stores) * costs["l1d_store_miss"] +
@@ -117,7 +121,8 @@ def estimate(counts, costs=UNIT_COSTS):
             counts.get("l1p_branch_misses", 0) * costs.get("l1p_branch_miss", 0) +
             counts.get("l1p_l2_misses", 0) * costs.get("l1p_l2_miss", 0) +
             counts.get("l1p_l2_branch_misses", 0) * costs.get("l1p_l2_branch_miss", 0) +
-            counts.get("bank_conflicts", 0) * costs.get("bank_conflict", 0))
+            counts.get("bank_conflicts", 0) * costs.get("bank_conflict", 0) +
+            counts.get("l1p_sequence_stalls", 0) * costs.get("l1p_sequence_stall", 0))
 
 
 def text(stats, table, per=1.0, unit="", top=25, interrupt=None, costs=None):

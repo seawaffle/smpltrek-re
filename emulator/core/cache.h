@@ -43,11 +43,17 @@
 // Calls into 64 functions 1 KiB apart that conflict in L1P cost about 23 cycles each (`branch_spread`: 11,900
 // cycles a run, 2,048 misses, 512 of them branch misses here). So the cost is about 23 a branch miss, and a miss
 // in sequence costs about nothing.
+// That code issued one instruction a cycle. SPRUFK5A 2.7.2: a miss in sequence is hidden only by the cycles the
+// packets before it take to dispatch, and Table 2-13 (L2 cache) comes to 6 cycles a fetch packet less the execute
+// packets in it: none at one instruction a packet, 5 for a fetch packet that is one execute packet.
+// `l1p_sequence_stalls` counts that for each miss on the line after the one fetched before: 6 less the cycles since
+// that line was first issued, if any are left. From the manual; not timed on a unit.
 class CacheModel {
 public:
     struct Row { uint64_t loads = 0, stores = 0, l1d_load_misses = 0, l1d_store_misses = 0, l2_load_misses = 0,
                           l2_store_misses = 0, l2_writebacks = 0, uncached = 0, write_buffer_stalls = 0,
-                          l1p_misses = 0, l1p_branch_misses = 0, l1p_l2_misses = 0, l1p_l2_branch_misses = 0, bank_conflicts = 0; };
+                          l1p_misses = 0, l1p_branch_misses = 0, l1p_l2_misses = 0, l1p_l2_branch_misses = 0, bank_conflicts = 0,
+                          l1p_sequence_stalls = 0; };
 private:
     struct Level {
         unsigned ways, shift; uint32_t sets = 0;
@@ -81,6 +87,7 @@ private:
     };
     Level l1d{2, 6}, l2{4, 7}, l1p{1, 5};
     uint32_t fetched = UINT32_MAX, missed = UINT32_MAX; // line numbers: the last program line read, the last missed
+    uint64_t fetched_at = 0; // the cycle `fetched` was first issued in
     std::unordered_map<uint64_t, Row> rows; // by fetch packet address, and in the upper half the interrupt it ran in
     bool l2_ram = false; // part of L2 is RAM: 0x00800000 and 0x11800000 are then cached by L1D alone
     void level2(Row &row, uint32_t address, bool store) {
@@ -156,18 +163,20 @@ public:
         for (uint32_t at = address & ~63u;; at += 64) { line(row, at, store, now); if (at == last) break; }
     }
     // The CPU issues the packet at [pc, next): reads the program lines it spans.
-    void fetch(uint32_t pc, uint32_t next, uint32_t interrupt) {
+    void fetch(uint32_t pc, uint32_t next, uint32_t interrupt, uint64_t now = 0) {
         uint32_t first = pc >> 5, last = next > pc ? (next - 1) >> 5 : first;
         for (uint32_t number = first;; number++) {
             if (number != fetched) {
                 bool sequential = number == fetched + 1 || number == missed + 1;
-                fetched = number;
+                uint64_t hidden = number == fetched + 1 ? now - fetched_at : 6;
+                fetched = number; fetched_at = now;
                 uint32_t at = number << 5;
                 bool internal = l2_ram && ((at >= 0x00800000u && at < 0x00840000u) || (at >= 0x11800000u && at < 0x11840000u));
                 if ((internal || cacheable[at >> 24]) && l1p.sets && !l1p.find(at)) {
                     Row &row = rows[uint64_t(interrupt) << 32 | pc];
                     row.l1p_misses++;
                     if (!sequential) row.l1p_branch_misses++;
+                    else if (hidden < 6) row.l1p_sequence_stalls += 6 - hidden;
                     if (!internal && !l2.find(at)) {
                         row.l1p_l2_misses++;
                         if (!sequential) row.l1p_l2_branch_misses++;

@@ -1897,6 +1897,31 @@ class Board(unittest.TestCase):
         self.assertEqual({row["pc"] for row in first["rows"] if row["l1p_misses"]}, {BASE, BASE + 32, FAR})
         self.assertEqual(counts(second), (5, 4, 2, 2))
 
+    def test_cache_model_counts_the_stalls_of_l1p_misses_in_sequence_by_how_dense_the_code_is(self):
+        # SPRUFK5A 2.7.2, Table 2-13 (L2 cache): a miss in sequence stalls 6 cycles less those the fetch packet before
+        # it took to dispatch. Four fetch packets in a row, each of 1, 2 or 8 execute packets: the three misses in
+        # sequence stall 5, 4 and 0 cycles each.
+        BASE = 0xc0000000
+        texts = ["add .L1 a1,a2,a3", "add .L2 b1,b2,b3", "add .S1 a4,a5,a6", "add .S2 b4,b5,b6",
+                 "add .D1 a7,a8,a9", "add .D2 b7,b8,b9", "mpy .M1 a10,a11,a12", "mpy .M2 b10,b11,b12"]
+        for packets, stalls in ((1, 15), (2, 12), (8, 0)):
+            with self.subTest(packets=packets), CPU(self.work, decode=False) as cpu:
+                cpu.enable_board()
+                cpu.map(BASE, 1 << 16, 7)
+                size = 8 // packets
+                for at in range(BASE, BASE + 128, 4 * size):
+                    first = (at - BASE) // 4 % 8
+                    cpu.install(at, at + 4 * size, False, at & ~31, 32,
+                                (Instruction * size)(*(instruction(at + 4 * i, texts[first + i]) for i in range(size))))
+                self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840020, 4); self.put(cpu, 0x01848300, 1)
+                cpu.reset(BASE, return_address=None)
+                cpu.cache_model()
+                cpu.run(4 * packets)
+                total = cpu.cache_model_stats()["total"]
+                self.assertEqual((total["l1p_misses"], total["l1p_branch_misses"], total["l1p_sequence_stalls"]), (4, 1, stalls))
+                import cache_report
+                self.assertEqual(cache_report.estimate(total, cache_report.MANUAL_COSTS) - cache_report.estimate(total), stalls)
+
     def test_cache_model_counts_l1d_and_l2_misses_and_changes_nothing(self):
         # SPRUFK5A: L1D two ways of 64-byte lines, read-allocate only; L2 four ways of 128-byte lines, allocating on
         # loads and stores; least recently used replaced. 32 KiB of L1D: lines 16 KiB apart share a set.
