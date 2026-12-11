@@ -1561,6 +1561,20 @@ class Board(unittest.TestCase):
                 self.put(cpu, 0x01c01010, 1 << 2); cpu.run(1)
                 self.assertEqual(cpu.read(0x5010, 8), struct.pack("<2I", 10, 20))
 
+    def test_edma_transfer_controllers_registers_read_as_an_idle_controller(self):
+        # SPRUH79C 16.4.3: REVID, TCCFG (4 FIFO entries, 64-bit bus, 128-byte FIFO), TCSTAT and the error registers.
+        PSC0 = 0x01c10000
+        with self.machine() as cpu:
+            for module in (1, 2): self.put(cpu, PSC0 + 0xa00 + module * 4, 3)
+            self.put(cpu, PSC0 + 0x120, 1); cpu.run(16)
+            for base in (0x01c08000, 0x01c08400):
+                self.assertEqual([self.get(cpu, base + off) for off in (0, 4, 0x100, 0x120, 0x12c)], [0x40003b00, 0x212, 0, 0, 0])
+                self.put(cpu, base + 0x124, 0xffffffff); self.put(cpu, base + 0x140, 0xffffffff)
+                self.put(cpu, base + 0x128, 0xd); self.put(cpu, base + 0x130, 1)
+                self.assertEqual((self.get(cpu, base + 0x124), self.get(cpu, base + 0x140)), (0xd, 7))
+                with self.assertRaisesRegex(ValueError, "unimplemented MMIO register"): self.get(cpu, base + 0x240)
+            self.assertEqual(cpu.psc_violations()[0], [])
+
     def test_edma_transfer_goes_to_its_queues_controller_and_waits_while_that_is_off(self):
         # SPRUH79C 16.2.11: a channel's queue is its DMAQNUM field, Q0's requests go to TC0 and Q1's to TC1.
         # TC0 is PSC0 module 1 and TC1 module 2. That a request for a controller that is off waits is this model's

@@ -2041,7 +2041,9 @@ once: its access and programming times are not modelled.
   are unchanged.
 - **No timing.** A transfer still takes no time and the two controllers never contend, so putting bulk traffic
   on TC1 cannot be shown to help here. That needs transfer durations measured on a unit.
-- The controllers' own registers (`0x01C08000`-`0x01C087FF`) are still not modelled.
+- **The controllers' own registers (2026-12-11)** read as an idle controller: REVID `0x40003B00`, TCCFG `0x212` (4 FIFO
+  entries, a 64-bit bus, a 128-byte FIFO: SPRUH79C Table 16-66), TCSTAT, ERRSTAT and ERRDET 0. ERREN and RDRATE are
+  stored, ERRCLR and ERRCMD accepted. The source active and destination FIFO sets (from `0x240`) still stop the run.
 - **TIM34 as a timer of its own stops the run.** In dual 32-bit unchained mode only the 1:2 half is modelled.
   Enabling the 3:4 half (TIM34RS and ENAMODE34) used to be accepted and TIM34 then read 0 for ever; it is now
   "not implemented". The stock firmware takes TIM34 out of reset and sets PRD34 without enabling it, which is
