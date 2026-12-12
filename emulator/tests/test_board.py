@@ -1645,6 +1645,31 @@ class Board(unittest.TestCase):
                 self.put(cpu, 0x01c01010, 1 << 2); cpu.run(1)
                 self.assertEqual(cpu.read(0x5010, 8), struct.pack("<2I", 10, 20))
 
+    def test_edma_transfer_controllers_registers_read_as_an_idle_controller(self):
+        # SPRUH79C 16.4.3: REVID, TCCFG (4 FIFO entries, 64-bit bus, 128-byte FIFO), TCSTAT and the error registers.
+        # REVID and TCSTAT's bit 8 as a unit reads them (Enaga's session 28).
+        PSC0 = 0x01c10000
+        with self.machine() as cpu:
+            for module in (1, 2): self.put(cpu, PSC0 + 0xa00 + module * 4, 3)
+            self.put(cpu, PSC0 + 0x120, 1); cpu.run(16)
+            for base in (0x01c08000, 0x01c08400):
+                self.assertEqual([self.get(cpu, base + off) for off in (0, 4, 0x100, 0x120, 0x12c)], [0x40008b00, 0x212, 0x100, 0, 0])
+                self.put(cpu, base + 0x124, 0xffffffff); self.put(cpu, base + 0x140, 0xffffffff)
+                self.put(cpu, base + 0x128, 0xd); self.put(cpu, base + 0x130, 1)
+                self.assertEqual((self.get(cpu, base + 0x124), self.get(cpu, base + 0x140)), (0xd, 7))
+                with self.assertRaisesRegex(ValueError, "unimplemented MMIO register"): self.get(cpu, base + 0x240)
+            self.assertEqual(cpu.psc_violations()[0], [])
+            # The channel controller's QUETCMAP as the unit reads it, and TCSTAT's DFSTRTPTR stepping with TC1's requests.
+            self.put(cpu, PSC0 + 0xa00, 3); self.put(cpu, PSC0 + 0x120, 1); cpu.run(16)
+            self.assertEqual(self.get(cpu, 0x01c00280), 0x10)
+            cpu.map(0x4000, 8192, 3)
+            self.put(cpu, 0x01c00240, 1 << 8)
+            for count in range(1, 6):
+                for index, value in enumerate([2 << 12, 0x4000, 0x00010004, 0x5000, 0, 0xffff, 0, 1]):
+                    self.put(cpu, 0x01c04040 + index * 4, value)
+                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(4)
+                self.assertEqual((self.get(cpu, 0x01c08100), self.get(cpu, 0x01c08500)), (0x100, 0x100 | (count & 3) << 11))
+
     def test_edma_transfer_goes_to_its_queues_controller_and_waits_while_that_is_off(self):
         # SPRUH79C 16.2.11: a channel's queue is its DMAQNUM field, Q0's requests go to TC0 and Q1's to TC1.
         # TC0 is PSC0 module 1 and TC1 module 2. That a request for a controller that is off waits is this model's
@@ -1980,6 +2005,31 @@ class Board(unittest.TestCase):
         self.assertEqual(counts(first), (3, 2, 2, 2))
         self.assertEqual({row["pc"] for row in first["rows"] if row["l1p_misses"]}, {BASE, BASE + 32, FAR})
         self.assertEqual(counts(second), (5, 4, 2, 2))
+
+    def test_cache_model_counts_the_stalls_of_l1p_misses_in_sequence_by_how_dense_the_code_is(self):
+        # SPRUFK5A 2.7.2, Table 2-13 (L2 cache): a miss in sequence stalls 6 cycles less those the fetch packet before
+        # it took to dispatch. Four fetch packets in a row, each of 1, 2 or 8 execute packets: the three misses in
+        # sequence stall 5, 4 and 0 cycles each.
+        BASE = 0xc0000000
+        texts = ["add .L1 a1,a2,a3", "add .L2 b1,b2,b3", "add .S1 a4,a5,a6", "add .S2 b4,b5,b6",
+                 "add .D1 a7,a8,a9", "add .D2 b7,b8,b9", "mpy .M1 a10,a11,a12", "mpy .M2 b10,b11,b12"]
+        for packets, stalls in ((1, 15), (2, 12), (8, 0)):
+            with self.subTest(packets=packets), CPU(self.work, decode=False) as cpu:
+                cpu.enable_board()
+                cpu.map(BASE, 1 << 16, 7)
+                size = 8 // packets
+                for at in range(BASE, BASE + 128, 4 * size):
+                    first = (at - BASE) // 4 % 8
+                    cpu.install(at, at + 4 * size, False, at & ~31, 32,
+                                (Instruction * size)(*(instruction(at + 4 * i, texts[first + i]) for i in range(size))))
+                self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840020, 4); self.put(cpu, 0x01848300, 1)
+                cpu.reset(BASE, return_address=None)
+                cpu.cache_model()
+                cpu.run(4 * packets)
+                total = cpu.cache_model_stats()["total"]
+                self.assertEqual((total["l1p_misses"], total["l1p_branch_misses"], total["l1p_sequence_stalls"]), (4, 1, stalls))
+                import cache_report
+                self.assertEqual(cache_report.estimate(total) - cache_report.estimate(total, dict(cache_report.UNIT_COSTS, l1p_sequence_stall=0)), stalls)
 
     def test_cache_model_counts_l1d_and_l2_misses_and_changes_nothing(self):
         # SPRUFK5A: L1D two ways of 64-byte lines, read-allocate only; L2 four ways of 128-byte lines, allocating on

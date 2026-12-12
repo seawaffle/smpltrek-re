@@ -1981,6 +1981,36 @@ read the estimate column; that hasn't been done.
 | 16 x 4 | 245,540 | 313,217 | 327,167 | 4.3% |
 | 10 x 12 | 340,737 | 431,302 | 446,945 | 3.5% |
 
+**Ceremony's BENCH, and L1P misses in sequence (2026-12-11).** Ceremony (an Enaga app, 508 KiB, v0.2.0) played its three
+BENCH cases on a unit at 1.59 to 1.68 times the emulator's mean load (1.38 to 1.50 with the unit's USB audio closed). Its audio path doesn't fit L1P: about 2,000 L1P
+misses a block, 1,800 of them in sequence, against CAPACITY's 520.
+
+- The model now counts `l1p_sequence_stalls`: for a miss on the line after the one fetched before, 6 cycles less
+  those since that line was first issued. That is SPRUFK5A 2.7.2 and Table 2-13 (L2 cache): nothing at one instruction
+  a cycle, as sessions 23 and 24 timed, and 5 cycles for a fetch packet that is one execute packet.
+- **Timed on a unit, session 28 (2026-12-11, USB audio closed):** straight-line code of 1, 2, 4 and 8 instructions a
+  cycle takes 8.0, 6.0, 6.0 and 6.0 cycles a fetch packet with L2 holding it (8.0, 4.0, 2.0, 1.1 from L1P), the
+  model's figures exactly. The stalls are in `UNIT_COSTS` at one cycle each.
+- With L2 lacking the code too, the same code takes 40.8 cycles a packet at every density: 163 a 128-byte line.
+  `UNIT_COSTS` charges 135 for a code fetch in sequence that misses L2 (`l1p_l2_sequence_miss`), on top of the
+  stalls: 131 fits code of one instruction a cycle, 139 denser code.
+- The release package on Enaga `7fe647e`, simulated here over 6,000 blocks a case, against the unit in session 28
+  (load in percent of the block):
+
+| Case | Here, mean | Plus `UNIT_COSTS`: mean, p99, peak | Unit: mean, p99, peak |
+|---|---|---|---|
+| DEFLT | 14.0 | 19.1, 22.8, 23.5 | 19.3, 23.6, 28.1 |
+| FX | 14.9 | 20.9, 25.4, 26.4 | 21.1, 25.7, 26.7 |
+| STRES | 20.4 | 30.1, 34.9, 36.5 | 30.6, 36.4, 43.1 |
+
+- The mean is 1 to 2% under the unit's and the 99th percentile 1 to 4%. The unit's peak is up to 19% over.
+- The first unit run read 22.1, 24.5 and 34.3: 2.8 to 3.7 points more. A computer had the unit's USB audio open
+  then. Here an open stereo input adds only 0.6 to 0.8 points, so the emulator's USB audio is cheaper than the
+  unit's by about 2 to 3 points of a block.
+- The unit's PC sampler at 1,500 us (9/8 of a block) looks at 8 fixed places in the block, 3 of them in the
+  callback, so its shares by function are three probes and not where the time goes. `memset` had 9.0% of the
+  samples; here it is 0.4% of the block, all in the block's first 4,000 cycles, where one probe lands.
+
 ### What reaches memory (2026-12-05)
 
 The emulator's memory is always coherent, so a guest that forgets to write a cache back, or invalidates what
@@ -2037,8 +2067,23 @@ once: its access and programming times are not modelled.
   here, so this is an assumption (below). Stock and Enaga enable TC0 before they use the EDMA, and their runs
   are unchanged.
 - **No timing.** A transfer still takes no time and the two controllers never contend, so putting bulk traffic
-  on TC1 cannot be shown to help here. That needs transfer durations measured on a unit.
-- The controllers' own registers (`0x01C08000`-`0x01C087FF`) are still not modelled.
+  on TC1 cannot be shown to help here. Enaga's unit session 28 (2026-12-11, `dmacost`) measured what a model needs:
+  - DDR to DDR, either controller: 1,626 to 1,631 cycles a KiB (228 to 232 KiB a ms) for transfers of 1 KiB to
+    1 MiB, chained or alone. `memcpy` takes 4,140 to 4,250.
+  - While TC1 copies, the CPU's own DDR accesses slow down: a load that misses the caches 700 cycles against 143,
+    a 128 KiB `memcpy` 14,188 cycles a KiB against 4,222.
+  - 1 KiB transfers chained on TC0, the audio's controller, left the audio alone. 4 KiB ones gave one McASP
+    transmit underrun and a receive overrun at almost every poll, and the audio stopped until power-off (twice).
+    On TC1 no size up to 1 MiB disturbed it.
+- **The controllers' own registers (2026-12-11)** read as an idle controller, with the values a unit gave in session
+  28 where the manual has none: REVID `0x40008B00`, TCCFG `0x212` (4 FIFO entries, a 64-bit bus, a 128-byte FIFO:
+  SPRUH79C Table 16-66), ERRSTAT and ERRDET 0. ERREN and RDRATE are stored, ERRCLR and ERRCMD accepted. The source
+  active and destination FIFO sets (from `0x240`) still stop the run.
+  - TCSTAT read `0x00000100` on a controller never used, and `0x00001100` and `0x00001900` on used, idle ones. Here
+    it is `0x100` with DFSTRTPTR (bits 12-11) stepping at each transfer request. The stepping is a reading of those
+    three values, not something a test has shown.
+- **QUETCMAP (`0x01C00280`) reads `0x00000010`**, as the unit does: queue 0 to TC0, queue 1 to TC1. SPRUH79C's
+  register table leaves the offset out. A write still stops the run.
 - **TIM34 counts as a timer of its own (2026-12-09).** In dual 32-bit unchained mode the 3:4 half has its own
   period and event (T64P0 64, T64P1 48, the shared TINTALL on the other two), and Timer64P0's requests EDMA
   channel 11. Before, enabling it stopped the run. Its prescaler (TDDR34, PSC34) still does. The stock firmware

@@ -98,6 +98,7 @@ void Edma::service() {
         unsigned channel = 0;
         while (!(ready & (1u << channel))) channel++;
         manual &= ~(1u << channel); chained &= ~(1u << channel); registers[0x1000] &= ~(1u << channel);
+        requests[registers[0x240 + (channel / 8) * 4] >> ((channel % 8) * 4) & 1]++;
         transfer(channel);
     }
     throw std::runtime_error("EDMA event service did not settle");
@@ -106,6 +107,8 @@ uint32_t Edma::read(uint32_t offset) {
     if (offset & 3) throw unknown(offset);
     if (offset >= 0x4000 && offset < 0x5000) return params[(offset - 0x4000) / 32][offset / 4 % 8];
     if (config(offset)) return registers[offset];
+    // QUETCMAP: not in SPRUH79C's table, but a unit reads queue 0 to TC0 and queue 1 to TC1 (Enaga's session 28).
+    if (offset == 0x280) return 0x10;
     if (offset == 0x300 || offset == 0x310 || offset == 0x318) return registers[offset];
     if (offset == 0x304 || offset == 0x308 || offset == 0x30c || offset == 0x314 || offset == 0x31c || offset == 0x320 ||
         offset == 0x600 || offset == 0x604 || offset == 0x640) return 0;

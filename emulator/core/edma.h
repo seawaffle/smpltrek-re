@@ -17,6 +17,7 @@ class Edma {
     bool irq_high = false;
     bool work_pending = false;
     uint32_t stalled = 0;   // channels whose transfer waits for a transfer controller that is not enabled
+    std::array<uint32_t, 2> requests{};   // transfer requests sent to each controller
     uint32_t access_mask(uint32_t offset, uint32_t &global);
     void refresh_interrupt(bool force = false);
     void transfer(unsigned channel);
@@ -32,6 +33,7 @@ public:
     std::function<void(unsigned, unsigned)> waiting;
     uint32_t read(uint32_t offset);
     void write(uint32_t offset, uint32_t value);
+    uint32_t transfer_requests(unsigned controller) const { return requests.at(controller); }
     void event(unsigned channel);
     void service();
 };
