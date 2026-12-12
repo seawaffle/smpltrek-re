@@ -18,7 +18,8 @@ SKIP = {"CyDrums_folder.zip"}  # plus the original ELZ_1 (legacy header layout),
 
 def corpus():
     return [p for p in sorted((ROOT / "firmware").rglob("*.zip"))
-            if p.name not in SKIP and not p.name.startswith("ELZ_1 v")]
+            if p.name not in SKIP and not p.name.startswith("ELZ_1 v")
+            and "downloads" not in p.parts]                       # content packs, not updates
 
 
 @unittest.skipUnless(corpus(), "official updates not present in firmware/")

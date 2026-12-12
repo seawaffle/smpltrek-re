@@ -176,13 +176,15 @@ internal, rising edge (`McASPTxFrameSyncCfg(2, 16, 2)`), RX frame sync external 
 `McASPTxClkCfg(MCASP_TX_CLK_INTERNAL 0x8020, CLKXDIV 0, HCLKXDIV n)` with **n = 7 (÷8)** in 8bit, XFM, Lofi-12,
 Mega and **n = 11 (÷12)** in Bass&Beats and Ambient; serialiser 0 transmit, 1 receive; PDIR outputs
 `0x14000001` (AXR0, ACLKX, AFSX), inputs `0xA0000002` (AXR1, ACLKR, AFSR). So the DSP generates bit and frame
-clock (64 bit clocks per frame): fs = AUXCLK / 512 or / 768.
+clock (64 bit clocks per frame). **Corrected 2026-12-09 from the register values the apps write (emulator):** the
+divider is in ACLKXCTL (`0xA7` or `0xAB`: CLKXDIV 7 or 11, internal bit clock) and AHCLKXCTL is 0, so the high
+clock comes in on the **AHCLKX pin** from outside and is not AUXCLK: fs = AHCLKX / 512 or / 768.
 
 **Sample rate.** Float constants built in code (`consts.py` census, `*.consts.json`): 48000.0f is the
 dominant rate constant in 8bit (41 sites in 3.0.76), XFM (26), Lofi-12 (80 in 2.1.65), Mega (14) with 1/48000
 (4-12 sites); Bass&Beats and Ambient have 32000.0f (25 and 29 sites) and 1/32000 (9 and 5) instead. The three
 independent ratios agree (codec /2 against /3, McASP ÷8 against ÷12, 48000 against 32000): **48 kHz** in the first
-group and **32 kHz** in Bass&Beats and Ambient, if AUXCLK and the codec's master clock are both 24.576 MHz (then
+group and **32 kHz** in Bass&Beats and Ambient, if AHCLKX and the codec's master clock are both 24.576 MHz (then
 fs(ref) = MCLK / (128 × Q) with the reset Q = 2 is 96 kHz). That clock value is an inference: no code names it.
 
 **Block size** (EDMA PaRAM templates, read with `init_data.py`, source/destination `0x01D02000` = McASP0 DMA port):
@@ -216,9 +218,14 @@ PINMUX12 sites logged one write).
 - `IOObserver` (task, priority 13) reads GPIO bank 2 (`gpio_read_bank16(2)`, 8bit `0xC055D634`) (inference:
   the encoder input, `RotaryEncoderDelegate`).
 - Pots: `VRReaderDelegate`, `VRMedianFilter`, `VRFluctuationFilter`, `HAL::ADHandlerComponent` and
-  `HAL::PowerLevelChecker<int, 3>` (battery, base `ADHandlerComponent`) exist in all ten, but **no ADC was found by
-  this method**: the C674x has none, SPI1 has one chip select and its only delegate is the flash driver, and no
-  other converter peripheral is addressed. How the analogue values reach the DSP is open.
+  `HAL::PowerLevelChecker<int, 3>` (battery, base `ADHandlerComponent`) exist in all ten. **The converter (read in
+  Bass&Beats 1.1.27 and run in the emulator, 2026-12-09):** one 8-bit serial ADC on SPI1, read while the flash's chip
+  select is high, behind a 16-way multiplexer addressed by GP1[0..3]. `0xC1418628` clocks two bytes and takes
+  3 leading bits, 8 data bits, 5 trailing bits; `0xC1402B48` steps the multiplexer through all 16 channels in the
+  order `0,1,2,3,5,6,7,4,8..15` (table `0xC14AA2C8`); `0xC1402D44` reads one channel on demand. **Channel 15 is the
+  battery**: backup mode (`0xC13E3388`) shows `BT.LO` below 180 of 255. Which knob is on which channel was not traced,
+  nor whether the other five products use the same order. How the ADC is selected is not seen in the code (inferred:
+  it is enabled by the flash's deselected chip select); the part is unknown.
 - `TempoLED` drives an LED from a `Foundation::PWMEvent` (lambda class names, all ten).
 
 ### C.4 Display
@@ -227,6 +234,13 @@ No display driver class (no OLED, LCD, Graphics class in any image; `*.classes.t
 four characters with dots folded in (`BT.LO`, `D.ERR`, `R.DLY`, `P.OFF`, `RX.CH`, `LVN.8`), the vocabulary of a
 four-digit segment LED display (inference; the segment font and digit drive were not located). Longer strings
 (`SAMPLERATE CRUSHER`, `REVERSE DELAY`) also exist; their consumer was not traced.
+
+**Display and LED drive (Bass&Beats 1.1.27 in the emulator, 2026-12-09).** One LED matrix, 7 rows x 16 columns,
+refreshed entirely by DMA: Timer64P0's TIM34 (PRD34 `0x736`, about 77 us) triggers EDMA channel 11, whose 91 linked
+sets write the columns to GP6[0..15] (OUT_DATA67, `0x01E2608C`), 7 rows x 13 brightness phases. Completion codes chain
+to static channels 12-17 and 20, which select a row by driving one of GP1[8, 10-15] low, and 21, which turns all rows
+off. Rows 0-3 hold the characters (one row per character, inferred from how the pattern changes with the text). The
+text buffer most screens format into is `0xC14AEB90`. All six products boot far enough to run on the same board model.
 
 ### C.5 MIDI
 
@@ -293,7 +307,7 @@ string settles it; "entries" otherwise.
 
 `BatteryLevelChecker`, `HAL::PowerLevelChecker<int, 3>`, `PowerManagerDelegate` in all ten; UI strings `BATT`,
 `ALKL`, `NIMH`, `LTHM` (battery type), `BT.LO`, `P.OFF` (auto power-off; tag `APOF`). The battery measurement path
-shares the open ADC question (C.3).
+is the converter's channel 15 (C.3). The POWER button is read on GP3[8] (Bass&Beats `0xC13F8DE4`).
 
 ## D. Application
 
@@ -370,6 +384,10 @@ lambda target `0xC052A080`, main callback `0xC0544BEC`). (The app-delegate callb
 bootloader image (INT-14). How the unit enters the bootloader (key combination at power-on, say) is not in the app
 code read here.
 
+**Checked in the emulator (Bass&Beats 1.1.27, 2026-12-09).** The app's EXPT sends byte for byte what a unit sent for the
+same backup. In IMPT a kind-6 begin message gives `RCV` and any other kind `D.ERR`; the mode is at `0xC137C6C0` (0 EXPT,
+1 IMPT). `kind_magic` returns -1 for kinds above 6 and the sender then uses a plain CRC-32.
+
 ## F. Release history
 
 Function-level match between consecutive releases (`func_match`, `l8a.fm.txt`, `l8-LIVEN_8SYSTEM_2_0_67`,
@@ -418,7 +436,12 @@ Static reading for the Liven Bass&Beats palette-swap test plan (Phase 0). Tools:
 **Backup (EXPT, kind 6).** The export reads `0x5AA000` bytes from flash `0xA56000` (`0xC13E3474`-`0xC13E3494`,
 read request `0xC13DB2E0`) and then takes the kind constant (read), so a backup is flash `0xA56000`-`0x1000000`.
 `kind_magic` `0xC13F87CC` (table `0xC14AFC2C`): kinds 0-6 = `D88DE58D`, `C21F0EB2`, `462CC587`, `7A0B05A5`,
-`52ACA4D5`, `E70DB8B1`, `6BF095E0`; kind length `0xC13F8BEC` gives `0x5AA000` for kind 6 (read). 8bit 3.0.76's
+`52ACA4D5`, `E70DB8B1`, `6BF095E0`; kind length `0xC13F8BEC` gives `0x5AA000` for kind 6 (read).
+**Confirmed on a unit (2026-12-07):** two EXPT captures from a Bass&Beats 1.1.27 over USB MIDI
+(`tools/liven_midi.py capture`) are byte-identical: 7,070,513 bytes, 28,284 messages, declared length `0x5AA000`,
+end CRC = zlib CRC-32 of the data seeded with the CRC of `6BF095E0` (passes; capture SHA-256 `261e680a...153e`,
+data `d0341b49...8cf4`). The data holds no `cmtd`/`mmtd`/`pmtd` tag and no AIS header, as the range implies;
+only 9 of its 1,450 4 KiB sectors are erased. 8bit 3.0.76's
 kinds 0-4 for comparison: `366F01E3`, `A9D34B2B` (corrected 2026-12-07 from a mis-transcribed `A9D44B2B`; `0xC0544ABC`, and the CRC of
 Sonicware's 8bit drum-sound files), `B4A1ED69`, `D41C9992`, `DFAD0BCC` (read, `0xC0544A6C`).
 
@@ -659,13 +682,15 @@ product's device byte. Every file's framing and length check out (`dlscan.py`, s
 
 ## Open
 
-- How pots and battery voltage are converted (C.3): no ADC peripheral or SPI chip select found.
+- Which multiplexer channel each knob is on, and the converter part (C.3).
 - Role of the GPIO bank 8 interrupt pin (B.2) and of the second INTMUX writer.
 - Flash: contents of each region in C.6.1 (only extents were read), the Bass&Beats regions below `0xE57000`, the
   flash extent of the Lofi-12 and Mega sample areas, and the actual parts fitted (a board photo or a JEDEC ID read);
   settings (`PREF`) record layout; meaning of the per-kind constants.
 - The absolute sample rate rests on an assumed 24.576 MHz clock.
-- The display driver and segment font were not located.
+- The CPU clock: UART0 is given divisor 192 for 31250 baud, so its clock is 96 MHz and the CPU probably runs at 192 MHz
+  (UART0 is on PLL0_SYSCLK2 = CPU / 2, if the boot loader leaves the usual divider). No PLL write is in any app.
+- The segment font was not located.
 - `CN.LP` / `LOOP` / `SCHM` feature meaning.
 
 ## Tool notes

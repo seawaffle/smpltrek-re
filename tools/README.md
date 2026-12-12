@@ -21,7 +21,17 @@
   Tests: `python3 -B -m unittest discover -s tools -p "test_cydrums*.py"` (17, about 20 s); firmware check in the
   emulator: `python3 -B emulator/tests/stock_cydrums_wavetables.py --stock`, then without `--stock`.
 - Liven palette-swap Phase 0 tools (2026-12-07; plan in `~/smpltrek-debug/liven-palette-swap-plan.md`, not in the
-  repository). All offline; nothing here sends MIDI.
+  repository). All offline except `liven_midi.py`.
+  - `liven_midi.py ports|capture|send`: the only Liven tool that touches MIDI. Run from WSL, it re-runs itself
+    under Windows Python (mido + python-rtmidi; `$LIVEN_WINPY`, default `/mnt/c/Python313/python.exe`) and
+    matches the port by name (default "USB Uno"). `capture OUT.syx` streams every SysEx message to a new file,
+    follows a backup's begin/end messages and stops at the end (or on silence / Ctrl-C, reported INCOMPLETE).
+    `send FILE --sha256 HEX` sends only a file with that hash, only to device 4 by default, after typing YES:
+    backups/content must verify (framing, length, end CRC); firmware updates need `--update` and an explicit
+    `--gap-ms` (60 is the MIDI-OX setting in Sonicware's Lofi-12 guide), must be system-only with `+0x0C` = 0, and
+    both CRCs must verify. The deliberately wrong probes P1, P2, P3 and P5 go only with `--probe RECIPE.json`, whose
+    output must be the file. It says whether an update is the official release. `--dry-run` opens no port.
+    Tests: `test_liven_midi.py` (send checks; no port opened).
   - `palette_swap.py`'s **command line converts no Liven file** (walled off 2026-12-07: no converted Liven file
     has been run on a unit). It refuses any `.syx`, any Liven container and offers no Liven target. The Liven
     conversion stays as library code for `liven_probes.py`: `convert_syx()` writes a `.syx` with the family word,
@@ -32,9 +42,14 @@
   - `liven_probes.py build all OUTDIR`: the Bass&Beats probe files P1-P6 and the hang image H1, each with a recipe
     JSON (source hash, every changed container offset, device byte, output hash); `check RECIPE` replays it. P5 is
     named `..._DO_NOT_EXECUTE`. Tests: `test_liven_probes.py`.
+  - `liven_dump.py build|check|join`: the Bass&Beats app with its EXPT pointed at the flash a backup leaves out
+    (bootloader, system, PRESET), as two builds, DUMP_LOW and DUMP_HIGH. Their transfers are kind 15, which a stock
+    IMPT, `liven_midi.py send` and `liven_backup.py` refuse; `join` checks two captures and writes flash
+    `0x000000-0xA56000`. Both export the right bytes in the emulator; **not run on a unit**. Tests:
+    `test_liven_dump.py`.
   - `liven_backup.py check|extract|diff`: Bass&Beats EXPT captures (category 0x60, kind 6, 0x5AA000 bytes = 7,070,513
     framed). End CRC = zlib CRC-32 of the data seeded with the CRC of the kind-6 constant `0x6BF095E0` (read at
-    `0xC13F87CC`); that convention is the 8bit receiver's and is unconfirmed until a real capture passes. `diff`
+    `0xC13F87CC`); confirmed by two identical captures from a unit (2026-12-07, `../docs/15-liven.md` section H). `diff`
     compares by 4 KiB sector and names the doc 15 C.6.1 region; the backup is flash `0xA56000`-`0x1000000` (read:
     the export reads `0x5AA000` bytes from `0xA56000` at `0xC13E3474`). `--product ambient-noise`: Ambient NOISE
     backups (device 13, kind 3, `0x97E000` bytes from `0x682000`, plain CRC-32). Parsing resynchronises on `F0`

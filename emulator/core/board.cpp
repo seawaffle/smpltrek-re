@@ -31,6 +31,7 @@ constexpr std::array<uint32_t, 2> PSC{0x01c10000, 0x01e27000};
 constexpr std::array<uint32_t, 4> TIMER{0x01c20000, 0x01c21000, 0x01f0c000, 0x01f0d000};
 // T64P0_TINT12, T64P1_TINT12, T64P2_TINTALL, T64P3_TINTALL (only the 1:2 half of each timer is modelled).
 constexpr std::array<unsigned, 4> TIMER_EVENT{4, 40, 25, 86};
+constexpr std::array<unsigned, 4> TIMER_EVENT34{64, 48, 25, 86}; // timers 2 and 3 raise one event for both halves
 bool syscfg(uint32_t off) {
     return off == 0x38 || off == 0x3c || off == 0x40 || off == 0x44 || off == 0x110 || off == 0x114 || off == 0x118 ||
            (0x120 <= off && off <= 0x18c && !(off & 3));
@@ -52,12 +53,13 @@ bool cache_command(uint32_t offset) {
 
 void Board::enable(unsigned profile) {
     bool gpio_handoff = profile == 1, power_on = profile == 2;
+    liven = profile == 3;
     reserved_low_writes = false; reserved_writes.clear();
     reserved_low_reads = false; reserved_read_count = 0; reserved_reads.clear();
     usb_reserved_count = 0; usb_reserved_reads.clear();
     panel = PanelStream{}; panel.levels[15] = 12000;
     keys_down = 0;
-    enabled = true; accesses = 0; pending_interrupts = 0; registers.clear(); timers = {}; watchdog = {};
+    enabled = true; accesses = 0; pending_interrupts = 0; registers.clear(); timers = {}; timers34 = {}; watchdog = {};
     excep_line = false;
     psc_violations.clear(); psc_logged = 0; psc_strict = false;
     deadline = 0; eager_polling = false;
@@ -93,6 +95,13 @@ void Board::enable(unsigned profile) {
     edma = Edma{};
     edma.copy = [this](uint32_t src, uint32_t dst, uint32_t size) { dma_copy(src, dst, size); };
     edma.interrupt = [this] { event(8); };
+    // What a transfer takes: 1,626 cycles a KiB between memories, DDR to DDR on either controller (Enaga's unit
+    // session 28, `dmacost`: 1 KiB to 1 MiB, chained or alone). Other memories are taken to be the same. A transfer
+    // to or from a peripheral (0x01000000-0x01ffffff) takes no time here: none has been timed.
+    edma.duration = [](uint32_t source, uint32_t destination, uint32_t bytes) -> uint64_t {
+        auto peripheral = [](uint32_t address) { return address >> 24 == 1; };
+        return peripheral(source) || peripheral(destination) ? 0 : (uint64_t(bytes) * 1626 + 1023) / 1024;
+    };
     // EDMA3_0's transfer controllers are PSC0 modules 1 and 2. A transfer request for one that is not enabled waits,
     // and is recorded like an access to a module that is off (the manual does not say what the chip does with it).
     edma.controller_ready = [this](unsigned tc) { return (registers[PSC[0] + 0x800 + (1 + tc) * 4] & 63) == 3; };
@@ -105,6 +114,8 @@ void Board::enable(unsigned profile) {
     mmcsd.dma_request = [this](bool receive) { edma.event(receive ? 16 : 17); };
     mmcsd.clock_running = [this] { return (registers[PSC[0] + 0x814] & 63) == 3; };
     mmcsd.interrupt = [this] { event(15); };
+    codec.liven = mcasp.liven = liven;
+    analogue.fill(128); analogue[15] = 255; converter_byte = 0; // pots centred, full battery
     codec.reset(); i2c.reset();
     usb = Usb{};
     usb.clock_running = [this] { return (registers[PSC[1] + 0x804] & 63) == 3; };
@@ -121,6 +132,7 @@ void Board::enable(unsigned profile) {
     mcasp.interrupt = [this] { event(61); };
     mcasp.dma_request = [this](bool receive) { edma.event(receive ? 0 : 1); };
     mcasp.clocks_ready = [this] {
+        if (liven) return true; // the McASP is the clock master
         if (!(codec.inspect(0, 3) & 0x80) || (codec.inspect(0, 8) & 0xc0) != 0xc0) return false;
         // Board profile: inferred 24.576 MHz codec MCLK, stock 48 kHz PLL and 32-bit I2S.
         if ((codec.inspect(0, 3) & 7) != 2 || codec.inspect(0, 4) != 0x20 || codec.inspect(0, 5) ||
@@ -129,6 +141,7 @@ void Board::enable(unsigned profile) {
         return true;
     };
     mcasp.pins_ready = [this](bool receive) {
+        if (liven) return (registers[PSC[1] + 0x81c] & 63) == 3;
         return (registers[PSC[1] + 0x81c] & 63) == 3 &&
             (registers[SYSCFG + 0x120] & 0xf0f0) == 0x1010 &&
             (registers[SYSCFG + 0x124] & (receive ? 0xf0 : 0xf00)) == (receive ? 0x10 : 0x100);
@@ -139,7 +152,8 @@ void Board::enable(unsigned profile) {
         spi[index].reset();
         spi[index].pins_ready = [this, index](uint32_t word) { return spi_pins(index, word); };
         spi[index].deselect = [this, index](uint64_t cycle) {
-            if (index == 0 && selected_flash >= 0) {
+            if (liven && index == 1) converter_byte = 0;
+            if (index == (liven ? 1u : 0u) && selected_flash >= 0) {
                 flash[selected_flash].deselect(cycle); selected_flash = -1;
             }
         };
@@ -154,6 +168,17 @@ void Board::enable(unsigned profile) {
                 if (selected_flash >= 0 && selected_flash != target) flash[selected_flash].deselect(cycle);
                 selected_flash = target;
                 return target < 0 ? 255 : flash[target].exchange(uint8_t(word), cycle);
+            }
+            if (liven) { // the SPI NOR flash is SPI1's only device, on CS0
+                if ((spi[1].control(0x50 + ((word >> 24) & 3) * 4) & 31) != 8) throw std::runtime_error("SPI NOR profile requires 8-bit transfers");
+                if ((word >> 16) & 1) {
+                    if (selected_flash == 0) flash[0].deselect(cycle);
+                    selected_flash = -1;
+                    uint8_t level = analogue[(registers[GPIO + 0x14] & ~registers[GPIO + 0x10]) >> 16 & 15];
+                    return converter_byte++ & 1 ? uint8_t(level << 5) : level >> 3;
+                }
+                selected_flash = 0;
+                return flash[0].exchange(uint8_t(word), cycle);
             }
             if ((word >> 16) & 1) return 255; // CS0 inactive.
             if ((spi[index].control(0x50 + ((word >> 24) & 3) * 4) & 31) != 8)
@@ -188,10 +213,11 @@ void Board::enable(unsigned profile) {
     midi = MidiIn{};
     gpio_scheduled.clear();
     gpio_trace = GpioTrace{}; gpio_trace.watch[3] = 1u << (16 + 9);
-    gpio_inputs = {0, 0xd4010000, 0x05b50001, 0, 0};
+    gpio_inputs = {0, 0xd4010000, liven ? 0u : 0x05b50001u, 0, 0};
     for (unsigned pair = 0; pair < 5; pair++) registers[GPIO + 0x10 + pair * 0x28] = 0xffffffff;
     // Bootloader handoff keeps GP4[11] (power hold) asserted. At a power-on every pin is still an input.
-    if (!power_on) { registers[GPIO + 0x60] &= ~(1u << 11); registers[GPIO + 0x64] = 1u << 11; }
+    // On the Liven board GP4[11] is a keyboard column.
+    if (!power_on && !liven) { registers[GPIO + 0x60] &= ~(1u << 11); registers[GPIO + 0x64] = 1u << 11; }
     for (unsigned index = 0; index < PSC.size(); index++) {
         uint32_t base = PSC[index], count = index ? 32 : 16;
         registers[base + 0x200] = registers[base + 0x204] = 1;
@@ -387,6 +413,18 @@ void Board::gpio_input(unsigned bank, unsigned pin, bool high) {
 uint32_t Board::gpio_levels(unsigned pair) const {
     auto value = [this](uint32_t address) { auto it = registers.find(address); return it == registers.end() ? 0u : it->second; };
     uint32_t base = GPIO + 0x10 + pair * 0x28, inputs = gpio_inputs[pair];
+    if (liven) {
+        // Two 2 x 16 matrices, rows driven high (docs/20-liven-key-map.md): keys 0-31 are the switch bits, rows
+        // GP0[2..3] on columns GP5[0..15]; keys 32-63 the keyboard bits, rows GP0[0..1] on GP4[0..15].
+        if (keys_down && pair == 2) {
+            uint32_t rows = value(GPIO + 0x14) & ~value(GPIO + 0x10);
+            for (unsigned row = 0; row < 4; row++) if (rows & (1u << row)) {
+                uint32_t columns = uint32_t(keys_down >> ((row < 2 ? 2 + row : row - 2) * 16)) & 0xffff;
+                inputs |= row < 2 ? columns : columns << 16;
+            }
+        }
+        return (inputs & value(base)) | (value(base + 4) & ~value(base));
+    }
     if (keys_down && pair == 1) {
         // Rows GP2[0..5], columns GP3[1..6,9,11]. Ideal switches, no contact bounce/ghosting.
         uint32_t rows = value(base + 4) & ~value(base) & 63;
@@ -420,7 +458,7 @@ void Board::gpio_edges(unsigned pair, uint32_t previous) {
     }
 }
 void Board::key_input(unsigned key, bool down) {
-    if (!enabled || key >= 48) throw std::runtime_error("key index must be 0..47");
+    if (!enabled || key >= (liven ? 64u : 48u)) throw std::runtime_error("key index must be 0..47, or 0..63 on the Liven board");
     uint32_t previous1 = gpio_levels(1), previous2 = gpio_levels(2);
     if (down) keys_down |= uint64_t(1) << key; else keys_down &= ~(uint64_t(1) << key);
     gpio_edges(1, previous1); gpio_edges(2, previous2); deadline = 0;
@@ -453,6 +491,7 @@ void Board::module_reset(unsigned index, unsigned module) {
         Edma fresh;
         fresh.copy = std::move(edma.copy); fresh.interrupt = std::move(edma.interrupt); fresh.completed = std::move(edma.completed);
         fresh.controller_ready = std::move(edma.controller_ready); fresh.waiting = std::move(edma.waiting);
+        fresh.duration = std::move(edma.duration);
         edma = std::move(fresh);
     } else if (index == 0 && module == 4) {
         if (selected_flash >= 0) { flash[selected_flash].deselect(0); selected_flash = -1; }
@@ -567,9 +606,6 @@ void Board::schedule_timer(unsigned index, uint64_t cycle) {
         timer.deadline = cycle + (needed * denominator - timer.fraction + numerator - 1) / numerator;
         return;
     }
-    // The 3:4 half of a dual 32-bit unchained timer (ENAMODE34, TIM34RS) has no model: it would read 0 for ever.
-    if ((global >> 2 & 3) == 1 && (global & 2) && (registers[base + 0x20] >> 22 & 3))
-        throw std::runtime_error("TIM34 as its own 32-bit timer (dual 32-bit unchained mode with ENAMODE34 set) is not implemented");
     if (!mode || !(global & 1) || !period) { timer.deadline = UINT64_MAX; return; }
     if ((global >> 2 & 3) != 1) throw std::runtime_error("timer modes other than 64-bit general-purpose, dual 32-bit unchained and Timer64P1's watchdog are not implemented");
     uint64_t counter = registers[base + 0x10];
@@ -626,9 +662,45 @@ void Board::update_timer(unsigned index, uint64_t cycle) {
     registers[base + 0x10] = mode == 1 ? uint32_t(total) : uint32_t(total % (uint64_t(period) + 1));
     schedule_timer(index, cycle);
 }
+// The 3:4 half of a dual 32-bit unchained timer (TIMMODE 1): TIM34 counts to PRD34 under ENAMODE34 and TIM34RS.
+bool Board::upper_counts(unsigned index) const {
+    auto at = [&](uint32_t off) { auto found = registers.find(TIMER[index] + off); return found == registers.end() ? 0u : found->second; };
+    return (at(0x24) >> 2 & 3) == 1 && (at(0x24) & 2) && (at(0x20) >> 22 & 3) && at(0x1c);
+}
+void Board::schedule_upper(unsigned index, uint64_t cycle) {
+    auto base = TIMER[index]; auto &timer = timers34[index];
+    if (!upper_counts(index)) { timer.deadline = UINT64_MAX; return; }
+    if (registers[base + 0x24] & 0xff00) throw std::runtime_error("TIM34's prescaler (TDDR34, PSC34) is not implemented");
+    if ((registers[base + 0x20] >> 22 & 3) == 3) throw std::runtime_error("timer continuous reload is not implemented");
+    uint64_t numerator = index < 2 ? 2 : 1, denominator = index < 2 ? 31 : 2;
+    uint64_t counter = registers[base + 0x14], period = registers[base + 0x1c];
+    uint64_t needed = counter < period ? period - counter : period + 1;
+    timer.deadline = cycle + (needed * denominator - timer.fraction + numerator - 1) / numerator;
+}
+void Board::update_upper(unsigned index, uint64_t cycle) {
+    auto base = TIMER[index]; auto &timer = timers34[index];
+    if (cycle < timer.last) { timer.last = cycle; timer.fraction = 0; }
+    if (!upper_counts(index)) { timer.last = cycle; return; }
+    uint64_t numerator = index < 2 ? 2 : 1, denominator = index < 2 ? 31 : 2;
+    uint64_t elapsed = (cycle - timer.last) * numerator + timer.fraction;
+    uint64_t ticks = elapsed / denominator; timer.fraction = elapsed % denominator; timer.last = cycle;
+    uint64_t old = registers[base + 0x14], period = registers[base + 0x1c], total = old + ticks;
+    bool one_shot = (registers[base + 0x20] >> 22 & 3) == 1, matched = ticks && (old < period ? total >= period : total >= period * 2 + 1);
+    if (matched) {
+        registers[base + 0x44] |= 0x20000;
+        if (!(registers[base + 0x24] & 0x10) || (registers[base + 0x44] & 0x10000)) {
+            event(TIMER_EVENT34[index]);
+            if (index == 0) edma.event(11); // T64P0_TINT34. Timers 2 and 3 request from EDMA3_1, which isn't modelled.
+        }
+        if (one_shot) registers[base + 0x20] &= ~0xc00000u;
+    }
+    registers[base + 0x14] = matched && one_shot ? uint32_t(period) : uint32_t(total % (period + 1));
+    schedule_upper(index, cycle);
+}
 void Board::advance(uint64_t cycle) {
     if (!enabled || (!eager_polling && cycle < deadline)) return;
     for (unsigned i = 0; i < timers.size(); i++) if (cycle >= timers[i].deadline) update_timer(i, cycle);
+    for (unsigned i = 0; i < timers34.size(); i++) if (cycle >= timers34[i].deadline) update_upper(i, cycle);
     for (unsigned i = 0; i < PSC.size(); i++) if (cycle >= psc_deadline[i]) {
         // Preserve the MMC engine's stopped-clock accounting through the transition edge.
         if (cycle) mmcsd.advance(cycle - 1);
@@ -662,15 +734,16 @@ void Board::advance(uint64_t cycle) {
     i2c.advance(cycle);
     mcasp.advance(cycle);
     usb.advance(cycle);
-    edma_now = cycle; edma.service();
+    edma_now = cycle; edma.service(cycle);
     deadline = UINT64_MAX;
     for (const auto &timer : timers) deadline = std::min(deadline, timer.deadline);
+    for (const auto &timer : timers34) deadline = std::min(deadline, timer.deadline);
     for (auto at : psc_deadline) deadline = std::min(deadline, at);
     for (const auto &controller : spi) deadline = std::min(deadline, controller.next_event());
     for (const auto &controller : uart) deadline = std::min(deadline, controller.next_event());
     deadline = std::min({deadline, panel.next, midi.next});
     if (!gpio_scheduled.empty()) deadline = std::min(deadline, gpio_scheduled.front().cycle);
-    deadline = std::min({deadline, mmcsd.next_event(), i2c.next_event(), mcasp.next_event(), usb.next_event()});
+    deadline = std::min({deadline, mmcsd.next_event(), i2c.next_event(), mcasp.next_event(), usb.next_event(), edma.next_event()});
     if (pru.running()) deadline = std::min(deadline, cycle - cycle % PRU_QUANTUM + PRU_QUANTUM);
 }
 void Board::record(uint32_t address, uint32_t value, uint32_t size, bool write, uint64_t cycle, uint32_t pc) {
@@ -716,7 +789,8 @@ uint32_t Board::read_word(uint32_t address, uint64_t cycle) {
         uint32_t off = address & 0x3ff;
         if (off == 0) return 0x40008b00;
         if (off == 4) return 0x212;
-        if (off == 0x100) return 0x100 | (edma.transfer_requests((address >> 10) & 1) & 3) << 11;
+        // PROGBUSY and SRCACTV (bits 0 and 1) while a transfer holds the controller.
+        if (off == 0x100) return 0x100 | (edma.transfer_requests((address >> 10) & 1) & 3) << 11 | (edma.busy((address >> 10) & 1) ? 3 : 0);
         if (off == 0x120 || off == 0x12c) return 0;
         if (off == 0x124 || off == 0x140) return registers[address];
         throw unknown(address);
@@ -747,7 +821,7 @@ uint32_t Board::read_word(uint32_t address, uint64_t cycle) {
     }
     for (unsigned i = 0; i < TIMER.size(); i++) if (address >= TIMER[i] && address < TIMER[i] + 0x80) {
         if (!timer_register(address - TIMER[i])) throw unknown(address);
-        update_timer(i, cycle); return registers[address];
+        update_timer(i, cycle); update_upper(i, cycle); return registers[address];
     }
     // PDCCMD (SPRUFK5A 9.3): MEGPD is bit 16, and bits 15-0 always read 1.
     if (address == PDC) return (megpd() ? 0x10000u : 0u) | 0xffffu;
@@ -842,7 +916,7 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
         if (off == 0x44) { registers[address] = (value & 0xfffffc00) | 1; return; }
         if (off == 0x184) { usb.configure_phy(value, cycle); registers[address] = value & 0xffff; return; }
         uint32_t previous1 = 0, previous2 = 0;
-        bool matrix_mux = keys_down && (off == 0x138 || off == 0x13c || off == 0x140 || off == 0x14c);
+        bool matrix_mux = keys_down && !liven && (off == 0x138 || off == 0x13c || off == 0x140 || off == 0x14c);
         if (matrix_mux) { previous1 = gpio_levels(1); previous2 = gpio_levels(2); }
         Driven driven = gpio_driven(3);
         if (off == 0x178) registers[SYSCFG + 0x174] &= ~value;
@@ -855,15 +929,15 @@ void Board::write_word(uint32_t address, uint32_t value, uint64_t cycle) {
     for (unsigned i = 0; i < TIMER.size(); i++) if (address >= TIMER[i] && address < TIMER[i] + 0x80) {
         auto off = address - TIMER[i];
         if (!timer_register(off)) throw unknown(address);
-        update_timer(i, cycle);
-        if (i == 1 && watchdog_write(off, value, cycle)) { schedule_timer(i, cycle); return; }
+        update_timer(i, cycle); update_upper(i, cycle);
+        if (i == 1 && watchdog_write(off, value, cycle)) { schedule_timer(i, cycle); schedule_upper(i, cycle); return; }
         if (off == 0x44) registers[address] = (value & 0x50005u) | (registers[address] & ~(value & 0xa000au) & 0xa000au);
         else registers[address] = value;
         if (off == 0x24 && !(value & 1)) { registers[TIMER[i] + 0x10] = 0; timers[i].fraction = 0; }
-        if (off == 0x24 && !(value & 2)) registers[TIMER[i] + 0x14] = 0; // TIM34 held in reset
+        if (off == 0x24 && !(value & 2)) { registers[TIMER[i] + 0x14] = 0; timers34[i].fraction = 0; } // TIM34 held in reset
         if (i == 1 && off == 0x24) // TIMMODE 2 with both halves out of reset: the watchdog's Initial state
             watchdog.state = (value & 0xf) == 0xb ? Watchdog::Initial : Watchdog::Disabled;
-        schedule_timer(i, cycle); return;
+        schedule_timer(i, cycle); schedule_upper(i, cycle); return;
     }
     if (address == PDC) { registers[PDC] = value & 0x10000; return; }
     uint32_t off = address - INTC;

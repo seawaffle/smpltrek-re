@@ -47,13 +47,21 @@ class Board {
     bool watchdog_counting() const;
     bool watchdog_write(uint32_t off, uint32_t value, uint64_t cycle);
     [[noreturn]] void watchdog_timeout(uint64_t cycle, uint8_t cause);
-    std::array<Timer, 4> timers{};
+    std::array<Timer, 4> timers{}, timers34{}; // timers34: the 3:4 halves in dual 32-bit unchained mode
+    bool upper_counts(unsigned index) const;
+    void update_upper(unsigned index, uint64_t cycle);
+    void schedule_upper(unsigned index, uint64_t cycle);
     std::array<uint64_t, 2> psc_deadline{UINT64_MAX, UINT64_MAX};
     uint64_t deadline = 0;
     bool eager_polling = false;
     std::array<uint32_t, 5> gpio_inputs{};
     Edma edma;
     int selected_flash = -1;
+    bool liven = false;   // the Liven board: flash on SPI1 CS0, McASP clock master, no OLED
+    // Liven's analogue inputs: a 16-way multiplexer addressed by GP1[0..3] into one 8-bit serial converter on SPI1,
+    // read while the flash's chip select is high: 3 zero bits, 8 data bits, 5 zero bits. Channel 15 is the battery.
+    std::array<uint8_t, 16> analogue{};
+    unsigned converter_byte = 0;
     std::array<Spi, 2> spi;
     std::array<Uart, 3> uart;
     bool spi_pins(unsigned index, uint32_t word);

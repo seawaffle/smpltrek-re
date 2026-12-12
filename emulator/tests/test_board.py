@@ -1,4 +1,5 @@
 import shutil
+import math
 import struct
 from pathlib import Path
 import sys
@@ -66,21 +67,74 @@ class Board(unittest.TestCase):
             self.assertEqual(self.get(cpu, 0x01800000) >> 4 & 1, 1)   # and still raises its event
             self.assertEqual(cpu.state()["pc"] & ~31, 0x3000)        # in the new loop
 
-    def test_tim34_as_its_own_timer_stops_instead_of_standing_still(self):
-        # Dual 32-bit unchained mode: only the 1:2 half is modelled. The stock firmware takes TIM34 out of reset and
-        # sets PRD34 without enabling it, which is accepted; enabling it is not, in either order of the writes.
-        for base in (0x01c20000, 0x01c21000, 0x01f0c000, 0x01f0d000):
+    def test_liven_key_matrix_rows_are_driven_high(self):
+        with self.machine() as cpu:
+            with self.assertRaisesRegex(ValueError, "key index"):
+                cpu.key_input(48, True)                                                # the SmplTrek board has 48 keys
+            cpu.enable_board(3)
+            self.enable_module(cpu, 0x01e27000, 3)
+            gpio = 0x01e26000
+            self.put(cpu, gpio + 0x10, 0xfffffff0); self.put(cpu, gpio + 0x1c, 15)     # GP0[0..3] outputs, all low
+            # key, its row (GP0 pin), its column's bit in the GP4:GP5 pair
+            for key, row, bit in ((0, 2, 16), (21, 3, 21), (31, 3, 31), (32, 0, 0), (58, 1, 10)):
+                with self.subTest(key=key):
+                    cpu.key_input(key, True)
+                    self.assertEqual(self.get(cpu, gpio + 0x70), 0)
+                    for driven in range(4):
+                        self.put(cpu, gpio + 0x18, 1 << driven)
+                        self.assertEqual(self.get(cpu, gpio + 0x70), 1 << bit if driven == row else 0)
+                        self.put(cpu, gpio + 0x1c, 1 << driven)
+                    cpu.key_input(key, False)
+
+    def test_tim34_counts_on_its_own_in_dual_32_bit_mode(self):
+        # Each half has its own period and event: T64P0_TINT34 64, T64P1_TINT34 48, TINTALL 25 and 86.
+        for base, number, tick in ((0x01c20000, 64, 15.5), (0x01c21000, 48, 15.5), (0x01f0c000, 25, 2), (0x01f0d000, 86, 2)):
             with self.subTest(base=hex(base)), self.machine() as cpu:
-                self.put(cpu, base + 0x18, 24000); self.put(cpu, base + 0x1c, 0x885)
-                self.put(cpu, base + 0x24, 7); self.put(cpu, base + 0x20, 0x90)      # as the stock firmware leaves it
+                self.put(cpu, 0x01800104, 0x07060000 | number << 8 | 0x7f)            # interrupt 5 takes the event
+                self.put(cpu, base + 0x18, 24000); self.put(cpu, base + 0x1c, 9)
+                self.put(cpu, base + 0x24, 7); self.put(cpu, base + 0x20, 0x80)       # as the SmplTrek leaves it: off
                 cpu.run(1000)
-                self.assertNotEqual(self.get(cpu, base + 0x10), 0)
-                with self.assertRaisesRegex(ValueError, "TIM34 as its own 32-bit timer"):
-                    self.put(cpu, base + 0x20, 0x00800080)
-            with self.subTest(base=hex(base), order="TCR first"), self.machine() as cpu:
-                self.put(cpu, base + 0x20, 0x00800000)
-                with self.assertRaisesRegex(ValueError, "TIM34 as its own 32-bit timer"):
-                    self.put(cpu, base + 0x24, 7)
+                self.assertEqual((self.get(cpu, base + 0x14), self.get(cpu, base + 0x44) >> 17 & 1), (0, 0))
+                before = self.get(cpu, base + 0x10)
+                self.put(cpu, base + 0x20, 0x00800080)
+                cpu.run(math.ceil(9 * tick) - 1)
+                self.assertEqual((self.get(cpu, base + 0x14), cpu.state()["registers"]["ifr"]), (8, 0))
+                cpu.run(1)
+                self.assertEqual((self.get(cpu, base + 0x14), cpu.state()["registers"]["ifr"]), (9, 1 << 5))
+                self.assertEqual(self.get(cpu, base + 0x44) >> 17 & 1, 1)
+                cpu.set_register("ifr", 0)
+                cpu.run(int(10 * tick))                                               # PRD34 + 1 ticks later, again
+                self.assertEqual((self.get(cpu, base + 0x14), cpu.state()["registers"]["ifr"]), (9, 1 << 5))
+                self.assertGreater(self.get(cpu, base + 0x10), before)                # the 1:2 half isn't disturbed
+                self.put(cpu, base + 0x20, 0x80); cpu.run(500)
+                self.assertEqual(self.get(cpu, base + 0x14), 9)                       # stopped
+                self.put(cpu, base + 0x24, 5)
+                self.assertEqual(self.get(cpu, base + 0x14), 0)                       # held in reset
+        with self.machine() as cpu:      # one shot: stops at the period
+            base = 0x01c20000
+            self.put(cpu, base + 0x1c, 3); self.put(cpu, base + 0x24, 6); self.put(cpu, base + 0x20, 0x00400000)
+            cpu.run(1000)
+            self.assertEqual((self.get(cpu, base + 0x14), self.get(cpu, base + 0x20)), (3, 0))
+        with self.machine() as cpu:      # the prescaler isn't modelled, so it stops the run
+            self.put(cpu, 0x01c2001c, 3); self.put(cpu, 0x01c20024, 0x1006)
+            with self.assertRaisesRegex(ValueError, "prescaler"):
+                self.put(cpu, 0x01c20020, 0x00800000)
+
+    def test_timer0_tim34_requests_edma_channel_11(self):
+        with self.machine() as cpu:
+            cpu.map(0x2000, 4096, 7)
+            cpu.write(0x2000, struct.pack("<4I", 1, 2, 3, 4))
+            self.enable_module(cpu, 0x01c10000, 0)
+            for i, value in enumerate((0, 0x2000, 4 << 16 | 4, 0x2100, 4 << 16 | 4, 0xffff, 0, 1)):
+                self.put(cpu, 0x01c04000 + 11 * 32 + i * 4, value)
+            self.put(cpu, 0x01c01030, 1 << 11)                                        # EESR
+            self.put(cpu, 0x01c2001c, 9); self.put(cpu, 0x01c20024, 7); self.put(cpu, 0x01c20020, 0x00800000)
+            cpu.run(150)
+            self.assertEqual(struct.unpack("<4I", cpu.read(0x2100, 16)), (1, 0, 0, 0))
+            cpu.run(160)
+            self.assertEqual(struct.unpack("<4I", cpu.read(0x2100, 16)), (1, 2, 0, 0))
+
+    def test_tim34_is_not_a_second_timer_in_64_bit_mode(self):
         with self.machine() as cpu:      # in the 64-bit mode ENAMODE34 is not a second timer (StarterWare sets both)
             base = 0x01c21000
             self.put(cpu, base + 0x18, 0xffffffff); self.put(cpu, base + 0x1c, 0xffffffff)
@@ -1531,6 +1585,36 @@ class Board(unittest.TestCase):
             self.put(cpu, 0x01c01070, 1 << 19)
             self.assertEqual(self.get(cpu, 0x01c01068), 0)
 
+    def test_edma_static_sets_and_chained_channels(self):
+        # As the Liven apps refresh their display: one event, and completion codes start further channels.
+        with self.machine() as cpu:
+            self.enable_module(cpu, 0x01c10000, 0)
+            cpu.map(0x4000, 8192, 3)
+            cpu.write(0x4000, struct.pack("<4I", 10, 20, 30, 40))
+            def param(number, *words):
+                for index, value in enumerate(words):
+                    self.put(cpu, 0x01c04000 + number * 32 + index * 4, value)
+            static = (8, 0x400c, 0x00010004, 0x5010, 1, 0xffff, 0, 1)
+            param(12, *static)                                                        # no EER bit, no completion
+            param(2, 0x0040c000, 0x4000, 0x00020004, 0x5000, 0x00040004, 0xffff, 0, 1)   # TCCHEN, TCC 12
+            self.put(cpu, 0x01c01010, 1 << 2); cpu.run(40)
+            self.assertEqual(struct.unpack("<5I", cpu.read(0x5000, 20)), (10, 0, 0, 0, 0))   # not complete: no chain
+            self.put(cpu, 0x01c01010, 1 << 2); cpu.run(40)
+            self.assertEqual(struct.unpack("<5I", cpu.read(0x5000, 20)), (10, 20, 0, 0, 40))
+            self.assertEqual(self.get(cpu, 0x01c01068), 0)                            # chaining alone sets no IPR bit
+            self.assertEqual(self.get(cpu, 0x01c01018), 0)
+            self.assertEqual(tuple(self.get(cpu, 0x01c04000 + 12 * 32 + i * 4) for i in range(8)), static)
+            cpu.write(0x5010, bytes(4))
+            param(2, 0x0080c000, 0x4000, 0x00020004, 0x5000, 0x00040004, 0xffff, 0, 1)   # ITCCHEN: intermediate only
+            self.put(cpu, 0x01c01010, 1 << 2); cpu.run(40)
+            self.assertEqual(self.get(cpu, 0x5010), 40)                               # the static set works again
+            cpu.write(0x5010, bytes(4))
+            self.put(cpu, 0x01c01010, 1 << 2); cpu.run(40)
+            self.assertEqual(self.get(cpu, 0x5010), 0)
+            param(2, 0x800, 0x4000, 0x00010004, 0x5000, 0, 0xffff, 0, 1)
+            with self.assertRaisesRegex(CoreFault, "TCCMODE"):
+                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(40)
+
     def test_edma_a_ab_sync_indices_null_link_and_reload(self):
         for ab in (False, True):
             with self.subTest(ab=ab), self.machine() as cpu:
@@ -1544,7 +1628,7 @@ class Board(unittest.TestCase):
                     self.put(cpu, 0x01c04040 + index * 4, value)
                 for index in range(1 if ab else 4):
                     self.put(cpu, 0x01c01010, 1 << 2)
-                    cpu.run(1)
+                    cpu.run(40)
                     self.assertEqual(cpu.read(0x5000, (4 if ab else index + 1) * 4),
                                      struct.pack("<4I", 40, 30, 20, 10)[:(16 if ab else (index + 1) * 4)])
                 self.assertEqual(self.get(cpu, 0x01c04048), 0)
@@ -1556,9 +1640,9 @@ class Board(unittest.TestCase):
                 initial = [0, 0x4004, 0x00010004, 0x5014, 0, 0x4800, 0, 1]
                 for index, value in enumerate(initial):
                     self.put(cpu, 0x01c04040 + index * 4, value)
-                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(1)
+                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(40)
                 self.assertEqual(self.get(cpu, 0x01c04044), 0x4000)
-                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(1)
+                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(40)
                 self.assertEqual(cpu.read(0x5010, 8), struct.pack("<2I", 10, 20))
 
     def test_edma_transfer_controllers_registers_read_as_an_idle_controller(self):
@@ -1583,8 +1667,31 @@ class Board(unittest.TestCase):
             for count in range(1, 6):
                 for index, value in enumerate([2 << 12, 0x4000, 0x00010004, 0x5000, 0, 0xffff, 0, 1]):
                     self.put(cpu, 0x01c04040 + index * 4, value)
-                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(4)
+                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(16)
                 self.assertEqual((self.get(cpu, 0x01c08100), self.get(cpu, 0x01c08500)), (0x100, 0x100 | (count & 3) << 11))
+
+    def test_edma_memory_transfer_holds_its_controller_and_completes_at_its_end(self):
+        # Enaga's unit session 28: 1,626 cycles a KiB between memories. The transfer's completion comes at its end,
+        # a request queued behind it on the same controller waits, and the other controller is not held up.
+        with self.machine() as cpu:
+            for module in (0, 1, 2): self.enable_module(cpu, 0x01c10000, module)
+            cpu.map(0x4000, 16384, 3)
+            cpu.write(0x4000, bytes(range(256)) * 4)
+            def param(number, source, destination, count):
+                for index, value in enumerate([1 << 20 | number << 12, source, 1 << 16 | count, destination, 0, 0xffff, 0, 1]):
+                    self.put(cpu, 0x01c04000 + number * 32 + index * 4, value)
+            param(2, 0x4000, 0x5000, 1024); param(3, 0x4000, 0x6000, 4); param(4, 0x4000, 0x6100, 4)
+            self.put(cpu, 0x01c00240, 1 << 8 | 1 << 12)           # channels 2 and 3 on queue 1, channel 4 on queue 0
+            self.put(cpu, 0x01c01010, 7 << 2); cpu.run(100)
+            self.assertEqual(self.get(cpu, 0x01c01068), 1 << 4)   # only TC0's short one has completed
+            self.assertEqual((self.get(cpu, 0x01c08100) & 3, self.get(cpu, 0x01c08500) & 3), (0, 3))
+            self.assertEqual(cpu.read(0x6000, 4), bytes(4))       # channel 3 has not started
+            cpu.run(1400)
+            self.assertEqual(self.get(cpu, 0x01c01068), 1 << 4)
+            cpu.run(200)
+            self.assertEqual(self.get(cpu, 0x01c01068), 7 << 2)
+            self.assertEqual(self.get(cpu, 0x01c08500) & 3, 0)
+            self.assertEqual((cpu.read(0x5000, 1024), cpu.read(0x6000, 4)), (bytes(range(256)) * 4, bytes(range(4))))
 
     def test_edma_transfer_goes_to_its_queues_controller_and_waits_while_that_is_off(self):
         # SPRUH79C 16.2.11: a channel's queue is its DMAQNUM field, Q0's requests go to TC0 and Q1's to TC1.
@@ -1636,7 +1743,7 @@ class Board(unittest.TestCase):
                 for frame in range(2):
                     for _ in range(1 if ab else 2):
                         self.put(cpu, 0x01c01010, 1 << 2)
-                        cpu.run(1)
+                        cpu.run(40)
                     if frame == 0:
                         self.assertEqual(self.get(cpu, 0x01c04044), 0x400c)
                         self.assertEqual(self.get(cpu, 0x01c0404c), 0x5008)

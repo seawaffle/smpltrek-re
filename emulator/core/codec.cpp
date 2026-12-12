@@ -5,6 +5,7 @@
 uint8_t Codec::mask(unsigned bank, unsigned reg) const {
     if (reg == 0) return 1;
     if (bank == 1 && 65 <= reg && reg <= 76) return 255;
+    if (liven && bank == 0 && 37 < reg && reg < 94 && reg != 41 && reg != 42 && reg != 43 && reg != 44 && reg != 86 && reg != 93) return 255;
     if (bank == 0) switch (reg) {
     case 1: return 0x80;
     case 2: case 3: case 5: case 9: case 10: case 12: case 15: case 16:

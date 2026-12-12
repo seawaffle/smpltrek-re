@@ -9,7 +9,6 @@ bool control(uint32_t offset) {
         (offset >= 0xa0 && offset <= 0xcc && !(offset & 3)) ||
         (offset >= 0x180 && offset < 0x1c0 && !(offset & 3));
 }
-constexpr uint64_t SLOT_CYCLES = 3875, FRAME_CYCLES = 7750;
 }
 // The module's own reset (its PSC module in SwRstDisable or SyncReset): the registers and the serialisers. The
 // audio captured so far and the input stream are the harness's and stay.
@@ -73,7 +72,21 @@ void Mcasp::notify() {
     if (active_irq && !irq) interrupt();
     irq = active_irq;
 }
+// CPU cycles a frame: 372 MHz against 48 kHz, or for Liven against AHCLKX / CLKXDIV / 64 bit clocks. Whole for the
+// two divisors in use (8: 7750, 12: 11625); an odd frame's first slot is the shorter by a cycle.
+uint64_t Mcasp::frame_cycles() const { return liven ? uint64_t((regs[0xb0 / 4] & 31) + 1) * 7750 / 8 : 7750; }
 void Mcasp::validate(bool receive) const {
+    if (liven) {
+        uint32_t side = receive ? 0x60 : 0xa0, divisor = regs[0xb0 / 4] & 31;
+        if (regs[(side + 4) / 4] != 0xffffffff || regs[(side + 8) / 4] != 0x180f0 || regs[(side + 24) / 4] != 3 ||
+            regs[0xac / 4] != 0x112 || regs[0x6c / 4] != 0x110 || (regs[0xb0 / 4] & ~31u) != 0xa0 ||
+            (divisor != 7 && divisor != 11) || regs[0xb4 / 4])
+            throw std::runtime_error("McASP Liven profile supports only internally clocked two-slot 32-bit I2S at 48 or 32 kHz");
+        for (unsigned serializer = 0; serializer < 16; serializer++)
+            if ((regs[0x180 / 4 + serializer] & 3) != (serializer < 2 ? serializer + 1 : 0))
+                throw std::runtime_error("McASP Liven profile requires AXR0 transmit and AXR1 receive");
+        return;
+    }
     uint32_t side = receive ? 0x60 : 0xa0;
     if (regs[(side + 4) / 4] != 0xffffffff || regs[(side + 8) / 4] != 0x180f0 ||
         regs[(side + 12) / 4] != 0x110 || regs[(side + 24) / 4] != 3 ||
@@ -91,12 +104,13 @@ void Mcasp::advance(uint64_t cycle) {
     uint32_t global = regs[0x44 / 4];
     if (!(global & 0x1e1e)) { tx_due = rx_due = UINT64_MAX; return; }
     bool clock = clocks_ready();
+    uint64_t frame = frame_cycles(), slots[2] = {frame - frame / 2, frame / 2}; // after slot 0, after slot 1
     bool tx_run = (global & 0x1e00) == 0x1e00 && clock && pins_ready(false);
     bool rx_run = (global & 0x1e) == 0x1e && clock && pins_ready(true);
     if (!tx_run) tx_due = UINT64_MAX;
-    else if (tx_due == UINT64_MAX) { validate(false); tx_slot = 0; tx_due = (cycle / FRAME_CYCLES + 1) * FRAME_CYCLES + SLOT_CYCLES; }
+    else if (tx_due == UINT64_MAX) { validate(false); tx_slot = 0; tx_due = (cycle / frame + 1) * frame + frame / 2; }
     if (!rx_run) rx_due = UINT64_MAX;
-    else if (rx_due == UINT64_MAX) { validate(true); rx_slot = 0; rx_due = (cycle / FRAME_CYCLES + 1) * FRAME_CYCLES + SLOT_CYCLES; }
+    else if (rx_due == UINT64_MAX) { validate(true); rx_slot = 0; rx_due = (cycle / frame + 1) * frame + frame / 2; }
     while (tx_due <= cycle) {
         if (!tx) { underruns++; regs[0xc0 / 4] |= 1; tx_failed = true; }
         uint32_t value = tx_failed ? 0 : *tx;
@@ -105,7 +119,7 @@ void Mcasp::advance(uint64_t cycle) {
         transmitted++; tx.reset(); tx_notified = false;
         regs[0xc4 / 4] = tx_slot;
         regs[0xc0 / 4] |= 32 | (tx_slot ? 16 : 64);
-        tx_slot ^= 1; tx_due += SLOT_CYCLES;
+        tx_due += slots[tx_slot]; tx_slot ^= 1;
     }
     while (rx_due <= cycle) {
         if (rx) { overruns++; regs[0x80 / 4] |= 1; }
@@ -118,7 +132,7 @@ void Mcasp::advance(uint64_t cycle) {
         rx = value; received++; rx_notified = false;
         regs[0x84 / 4] = rx_slot;
         regs[0x80 / 4] |= 32 | (rx_slot ? 16 : 64);
-        rx_slot ^= 1; rx_due += SLOT_CYCLES;
+        rx_due += slots[rx_slot]; rx_slot ^= 1;
     }
     notify();
 }
@@ -137,8 +151,10 @@ uint32_t Mcasp::read(uint32_t offset, uint32_t size, uint64_t cycle) {
     if (offset == 0x1018) return rfifoctl;
     if (offset == 0x101c) return uint32_t(rfifo.size());
     if (offset == 0x2000 || offset == 0x2b8) {
-        if (!rx) throw std::runtime_error("McASP receive buffer is empty");
-        uint32_t value = *rx; rx.reset(); regs[0x80 / 4] &= ~32u; rx_notified = false; notify(); return value;
+        // An empty buffer reads the word it held last. An EDMA request that waited behind a long transfer reads it
+        // so, after an earlier request took the word (Enaga's dmacost, 4 KiB transfers on the audio's controller).
+        if (!rx) return rx_last;
+        uint32_t value = rx_last = *rx; rx.reset(); regs[0x80 / 4] &= ~32u; rx_notified = false; notify(); return value;
     }
     if (!control(offset)) throw std::runtime_error("unimplemented McASP register read");
     if (offset == 0x44 || offset == 0x60 || offset == 0xa0) return regs[0x44 / 4];

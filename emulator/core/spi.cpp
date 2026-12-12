@@ -3,7 +3,7 @@
 
 void Spi::reset() {
     regs.fill(0); regs[0x4c / 4] = 255;
-    shifting.reset(); queued.reset(); received.clear(); deadline = UINT64_MAX; errors = 0;
+    shifting.reset(); queued.reset(); received.clear(); last_received = 0; deadline = UINT64_MAX; errors = 0;
     tx_notified = rx_notified = false;
 }
 void Spi::notify_dma() {
@@ -41,8 +41,8 @@ uint32_t Spi::read(uint32_t offset, uint32_t size, uint64_t cycle) {
     uint32_t word = offset & ~3u, value = 0;
     if (word > 0x64 || word == 0x60 || (offset & 3) + size > 4) throw std::runtime_error("unimplemented SPI register");
     if (word == 0x40 || word == 0x44) {
-        value = (received.empty() ? 0x80000000 : received.front()) | (queued ? 0x20000000 : 0) | (errors & 0x40 ? 0x40000000 : 0);
-        if (word == 0x40 && (offset & 3) < 2 && !received.empty()) { received.pop_front(); rx_notified = false; notify_dma(); }
+        value = (received.empty() ? 0x80000000 | last_received : received.front()) | (queued ? 0x20000000 : 0) | (errors & 0x40 ? 0x40000000 : 0);
+        if (word == 0x40 && (offset & 3) < 2 && !received.empty()) { last_received = received.front() & 0xffff; received.pop_front(); rx_notified = false; notify_dma(); }
     } else if (word == 0x10) value = errors | (!queued ? 0x200 : 0) | (!received.empty() ? 0x100 : 0);
     else if (word == 0x64) throw std::runtime_error("SPI interrupt vector is not implemented");
     else if (word == 0x24 || word == 0x28) value = regs[0x20 / 4];

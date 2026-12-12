@@ -8,10 +8,12 @@
 #include <vector>
 
 struct AudioWord { uint64_t cycle; uint32_t slot, value; };
-// Functional external-clock 48 kHz / two 32-bit slots, AXR13 TX and AXR14 RX.
+// Functional two 32-bit slot I2S. SmplTrek family: external 48 kHz clock, AXR13 TX and AXR14 RX. Liven (`liven`):
+// the McASP makes the clocks from 24.576 MHz (inferred) on its AHCLKX pin, AXR0 TX and AXR1 RX.
 class Mcasp {
     std::array<uint32_t, 192> regs{};
     std::optional<uint32_t> tx, rx;
+    uint32_t rx_last = 0;   // the word RBUF held last: what an empty RBUF reads
     uint64_t tx_due = UINT64_MAX, rx_due = UINT64_MAX;
     uint32_t tx_slot = 0, rx_slot = 0;
     bool tx_notified = false, rx_notified = false, irq = false;
@@ -28,8 +30,10 @@ class Mcasp {
     bool input_loop = false;
     void notify();
     void validate(bool receive) const;
+    uint64_t frame_cycles() const;
     uint32_t status(bool receive) const;
 public:
+    bool liven = false;
     std::function<bool()> clocks_ready;
     std::function<bool(bool)> pins_ready;
     std::function<void(bool)> dma_request;

@@ -275,8 +275,8 @@ EDMA CC0 implements configuration, PaRAM, shadow-region access masks/aliases, A/
 signed B/C indices, count reloads, null/link reloads, software triggers and SPI device events. Completed
 transfers set IPR and signal the region-1 completion interrupt through event 8. DMA uses the mapped
 bus and normal executable-memory invalidation; trace PC `0xfffffff0` marks DMA accesses. Transfers
-are functional bus operations with no separate TC/bus latency model. QDMA,
-static descriptors, early completion and chaining remain explicit unsupported modes. Constant-source
+are functional bus operations with no separate TC/bus latency model. Static
+sets and channel chaining (TCCHEN, ITCCHEN) work; QDMA and early completion remain explicit unsupported modes. Constant-source
 and constant-destination transfers support one 32-bit word per array (FWID=2, ACNT=4, a 32-byte-aligned
 port), ignoring indices on the constant side. Other FIFO widths/bursts fault explicitly.
 
@@ -287,7 +287,9 @@ documented stock B3/81/A0/AF stream and captures raw frame bytes. Its controller
 commands remain unverified. SPI delay counters, parity,
 LSB-first and interrupt dispatch are incomplete.
 
-SPI0 connects two independent 16 MiB NOR profiles, initially erased (`0xff`). Commands `03/05/06/04`
+SPIBUF keeps the last received word after it is read, with RXEMPTY set; the Liven apps' ADC routine relies on it.
+
+SPI0 (SPI1 chip select 0 on the Liven board, profile 3) connects two independent 16 MiB NOR profiles, initially erased (`0xff`). Commands `03/05/06/04`
 provide sequential reads, status, WREN and WRDI; `02/20/52/D8` provide page programming and aligned
 4/32/64 KiB erases. Mutations begin at CS release, require WEL, expose WIP, clear WEL on completion
 and change private sparse backing only. Programming clears bits and wraps within a 256-byte page;

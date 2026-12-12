@@ -566,7 +566,7 @@ class CPU:
 
     def enable_board(self, profile=0):
         self.ensure_open()
-        if type(profile) is not int or profile not in (0, 1, 2):
+        if type(profile) is not int or profile not in (0, 1, 2, 3):
             raise ValueError("unknown board handoff profile")
         self.checked(self.lib.c6_enable_board_profile(self.handle, profile))
 
@@ -586,8 +586,8 @@ class CPU:
 
     def key_input(self, key, down):
         self.ensure_open()
-        if type(key) is not int or not 0 <= key < 48:
-            raise ValueError("key index must be 0..47")
+        if type(key) is not int or not 0 <= key < 64:
+            raise ValueError("key index must be 0..47, or 0..63 on the Liven board")
         self.checked(self.lib.c6_key_input(self.handle, key, bool(down)))
 
     def reserved_low_state(self):
