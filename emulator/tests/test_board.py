@@ -1563,17 +1563,28 @@ class Board(unittest.TestCase):
 
     def test_edma_transfer_controllers_registers_read_as_an_idle_controller(self):
         # SPRUH79C 16.4.3: REVID, TCCFG (4 FIFO entries, 64-bit bus, 128-byte FIFO), TCSTAT and the error registers.
+        # REVID and TCSTAT's bit 8 as a unit reads them (Enaga's session 28).
         PSC0 = 0x01c10000
         with self.machine() as cpu:
             for module in (1, 2): self.put(cpu, PSC0 + 0xa00 + module * 4, 3)
             self.put(cpu, PSC0 + 0x120, 1); cpu.run(16)
             for base in (0x01c08000, 0x01c08400):
-                self.assertEqual([self.get(cpu, base + off) for off in (0, 4, 0x100, 0x120, 0x12c)], [0x40003b00, 0x212, 0, 0, 0])
+                self.assertEqual([self.get(cpu, base + off) for off in (0, 4, 0x100, 0x120, 0x12c)], [0x40008b00, 0x212, 0x100, 0, 0])
                 self.put(cpu, base + 0x124, 0xffffffff); self.put(cpu, base + 0x140, 0xffffffff)
                 self.put(cpu, base + 0x128, 0xd); self.put(cpu, base + 0x130, 1)
                 self.assertEqual((self.get(cpu, base + 0x124), self.get(cpu, base + 0x140)), (0xd, 7))
                 with self.assertRaisesRegex(ValueError, "unimplemented MMIO register"): self.get(cpu, base + 0x240)
             self.assertEqual(cpu.psc_violations()[0], [])
+            # The channel controller's QUETCMAP as the unit reads it, and TCSTAT's DFSTRTPTR stepping with TC1's requests.
+            self.put(cpu, PSC0 + 0xa00, 3); self.put(cpu, PSC0 + 0x120, 1); cpu.run(16)
+            self.assertEqual(self.get(cpu, 0x01c00280), 0x10)
+            cpu.map(0x4000, 8192, 3)
+            self.put(cpu, 0x01c00240, 1 << 8)
+            for count in range(1, 6):
+                for index, value in enumerate([2 << 12, 0x4000, 0x00010004, 0x5000, 0, 0xffff, 0, 1]):
+                    self.put(cpu, 0x01c04040 + index * 4, value)
+                self.put(cpu, 0x01c01010, 1 << 2); cpu.run(4)
+                self.assertEqual((self.get(cpu, 0x01c08100), self.get(cpu, 0x01c08500)), (0x100, 0x100 | (count & 3) << 11))
 
     def test_edma_transfer_goes_to_its_queues_controller_and_waits_while_that_is_off(self):
         # SPRUH79C 16.2.11: a channel's queue is its DMAQNUM field, Q0's requests go to TC0 and Q1's to TC1.
@@ -1934,7 +1945,7 @@ class Board(unittest.TestCase):
                 total = cpu.cache_model_stats()["total"]
                 self.assertEqual((total["l1p_misses"], total["l1p_branch_misses"], total["l1p_sequence_stalls"]), (4, 1, stalls))
                 import cache_report
-                self.assertEqual(cache_report.estimate(total, cache_report.MANUAL_COSTS) - cache_report.estimate(total), stalls)
+                self.assertEqual(cache_report.estimate(total) - cache_report.estimate(total, dict(cache_report.UNIT_COSTS, l1p_sequence_stall=0)), stalls)
 
     def test_cache_model_counts_l1d_and_l2_misses_and_changes_nothing(self):
         # SPRUFK5A: L1D two ways of 64-byte lines, read-allocate only; L2 four ways of 128-byte lines, allocating on

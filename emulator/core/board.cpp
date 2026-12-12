@@ -709,11 +709,15 @@ uint32_t Board::read_word(uint32_t address, uint64_t cycle) {
     }
     // EDMA3_0's transfer controllers (SPRUH79C 16.4.3). A transfer takes no time here and none fails, so TCSTAT reads
     // idle and the error registers 0. TCCFG: 4 FIFO entries, a 64-bit bus, a 128-byte FIFO (Table 16-66).
+    // As a unit reads them (Enaga's session 28): REVID 0x40008B00, and an idle TCSTAT 0x100 on a controller never
+    // used, 0x1100 and 0x1900 on used ones. Bits 12-11 are DFSTRTPTR, the head of the 4-entry destination FIFO: here
+    // it steps with each transfer request, which is a reading of those three values and not timed.
     if (address >= EDMA + 0x8000 && address < EDMA + 0x8800) {
         uint32_t off = address & 0x3ff;
-        if (off == 0) return 0x40003b00;
+        if (off == 0) return 0x40008b00;
         if (off == 4) return 0x212;
-        if (off == 0x100 || off == 0x120 || off == 0x12c) return 0;
+        if (off == 0x100) return 0x100 | (edma.transfer_requests((address >> 10) & 1) & 3) << 11;
+        if (off == 0x120 || off == 0x12c) return 0;
         if (off == 0x124 || off == 0x140) return registers[address];
         throw unknown(address);
     }
