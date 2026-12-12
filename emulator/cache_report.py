@@ -83,12 +83,17 @@ def totals(rows, interrupt=None):
 # and 17.1 cycles a call more than packed ones for functions of 2, 4 and 8 fetch packets -> 17 each, whatever the
 # function's length (23 before session 26, from runs USB audio lengthened). 16 copies of a function sharing one L2
 # set (every call missing L2) against the same 16 in different sets: 296.7 a call more (s26; 310.8 in s25) -> 297 for
-# a code fetch out of sequence that misses L2, on top of the 17. A code fetch in sequence that misses L2
-# (l1p_l2_misses less l1p_l2_branch_misses) hasn't been timed and is charged nothing.
+# a code fetch out of sequence that misses L2, on top of the 17.
+# Misses of L1P in sequence, session 28 (2026-12-11; memcost's `wide` code of 1, 2, 4 and 8 instructions a cycle):
+# with L2 holding the code a fetch packet takes 8.0, 6.0, 6.0 and 6.0 cycles, against 8.0, 4.0, 2.0 and 1.1 from L1P.
+# That is the manual's rule (SPRUFK5A 2.7.2, Table 2-13: no packet in less than 6 cycles), the model's
+# `l1p_sequence_stalls` (core/cache.h) -> 1 a stall. With L2 lacking the code too it takes 40.8 cycles a packet at
+# every density, 163 a 128-byte line: 131 a line more than the stalls for code of one instruction a cycle, 139 for
+# denser code -> 135 for a code fetch in sequence that misses L2 (l1p_l2_misses less l1p_l2_branch_misses).
 # Two accesses of a packet in one L1D bank cost a cycle (SPRUFK5A 3.3.6.1; Enaga's BENCH, session 26: the saturator
 # and compressor come out exactly).
 UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=5.3, l2_load_miss=138, l2_store_miss=129, l2_writeback=58,
-                  l1p_branch_miss=17, l1p_l2_branch_miss=297, bank_conflict=1)
+                  l1p_branch_miss=17, l1p_l2_branch_miss=297, bank_conflict=1, l1p_sequence_stall=1, l1p_l2_sequence_miss=135)
 ASSUMED_COSTS = UNIT_COSTS   # the name before the costs were measured
 # What a load reported by a unit has that these costs don't: USB audio. While a computer has the unit's USB audio
 # open, the unit's own counters put Enaga's USB handlers at 3.1 to 4.1% of the CPU (sessions 19 to 25). Enaga's CAPACITY
@@ -99,6 +104,7 @@ ASSUMED_COSTS = UNIT_COSTS   # the name before the costs were measured
 # 12.9% below the unit (the flat cost: 5.2 to 6.5%, at the costs of 2026-12-07), because stores scattered among other work, which never fill
 # the buffer, still cost the unit about as much as a burst. It does better on the rings app's scattered layout.
 BUFFER_COSTS = dict(UNIT_COSTS, l1d_store_miss=0, write_buffer_stall=1)
+MANUAL_COSTS = UNIT_COSTS   # the name the stalls of L1P misses in sequence were charged under before session 28 timed them
 
 
 def estimate(counts, costs=UNIT_COSTS):
@@ -107,7 +113,8 @@ def estimate(counts, costs=UNIT_COSTS):
     also an L1D miss in the counts, and is charged only as the L2 miss. An optional `store` cost is charged for
     every store, `write_buffer_stall` for each cycle of `write_buffer_stalls`
     (BUFFER_COSTS), `l1p_branch_miss`, `l1p_l2_miss` and `l1p_l2_branch_miss` for the program cache's counts, and
-    `bank_conflict` for L1D's."""
+    `bank_conflict` for L1D's, `l1p_sequence_stall` for each cycle of `l1p_sequence_stalls`, and
+    `l1p_l2_sequence_miss` for each of `l1p_l2_misses` that is not one of `l1p_l2_branch_misses`."""
     l2_loads, l2_stores = counts["l2_load_misses"], counts["l2_store_misses"]
     return ((counts["l1d_load_misses"] - l2_loads) * costs["l1d_load_miss"] +
             (counts["l1d_store_misses"] - l2_stores) * costs["l1d_store_miss"] +
@@ -117,7 +124,9 @@ def estimate(counts, costs=UNIT_COSTS):
             counts.get("l1p_branch_misses", 0) * costs.get("l1p_branch_miss", 0) +
             counts.get("l1p_l2_misses", 0) * costs.get("l1p_l2_miss", 0) +
             counts.get("l1p_l2_branch_misses", 0) * costs.get("l1p_l2_branch_miss", 0) +
-            counts.get("bank_conflicts", 0) * costs.get("bank_conflict", 0))
+            counts.get("bank_conflicts", 0) * costs.get("bank_conflict", 0) +
+            counts.get("l1p_sequence_stalls", 0) * costs.get("l1p_sequence_stall", 0) +
+            (counts.get("l1p_l2_misses", 0) - counts.get("l1p_l2_branch_misses", 0)) * costs.get("l1p_l2_sequence_miss", 0))
 
 
 def text(stats, table, per=1.0, unit="", top=25, interrupt=None, costs=None):
