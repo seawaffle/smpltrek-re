@@ -2066,8 +2066,8 @@ once: its access and programming times are not modelled.
   Before this, a transfer was made whatever the controllers' state. The manual does not say what the chip does
   here, so this is an assumption (below). Stock and Enaga enable TC0 before they use the EDMA, and their runs
   are unchanged.
-- **No timing.** A transfer still takes no time and the two controllers never contend, so putting bulk traffic
-  on TC1 cannot be shown to help here. Enaga's unit session 28 (2026-12-11, `dmacost`) measured what a model needs:
+- **Transfer durations and the event queues (2026-12-12).** Until now a transfer took no time and the two
+  controllers never contended. Enaga's unit session 28 (2026-12-11, `dmacost`) measured what a model needs:
   - DDR to DDR, either controller: 1,626 to 1,631 cycles a KiB (228 to 232 KiB a ms) for transfers of 1 KiB to
     1 MiB, chained or alone. `memcpy` takes 4,140 to 4,250.
   - While TC1 copies, the CPU's own DDR accesses slow down: a load that misses the caches 700 cycles against 143,
@@ -2075,6 +2075,36 @@ once: its access and programming times are not modelled.
   - 1 KiB transfers chained on TC0, the audio's controller, left the audio alone. 4 KiB ones gave one McASP
     transmit underrun and a receive overrun at almost every poll, and the audio stopped until power-off (twice).
     On TC1 no size up to 1 MiB disturbed it.
+
+  What the model does with it:
+  - **A transfer between memories holds its controller for 1,626 cycles a KiB.** Its completion (IPR, a chained
+    trigger, a link's end) comes at the end. The data is copied when the transfer starts, so the destination is
+    whole earlier than on the chip. Only DDR to DDR was timed; other memories are taken to be the same.
+  - **A transfer to or from a peripheral (`0x01000000`-`0x01FFFFFF`) still takes no time.** None has been timed. The
+    fast verification tier passes unchanged, the Liven boot among its steps.
+  - **An event leaves ER for its queue** (16 entries, SPRUH79C 16.2.11) and the queue's controller takes them in
+    order, one at a time. An event behind a long transfer waits for it. A second event of a channel whose first is
+    still queued is queued too and is not a missed event, as on the unit (`q0_4k_miss 0`).
+  - TCSTAT shows PROGBUSY and SRCACTV (bits 0 and 1) while a transfer holds the controller.
+  - An empty McASP RBUF reads the word it held last. It used to stop the run; a queued second request reads it so.
+  - **Not modelled:** the CPU's slower DDR accesses while a controller copies.
+- **`dmacost` here against the unit** (Enaga `a0456b1`):
+
+| Figure | Here | Unit |
+|---|---|---|
+| `edma_1k`, `_16k`, `_128k`, `_1m` (cycles a KiB) | 1,709, 1,630, 1,626, 1,626 | 2,856, 1,687, 1,631, 1,626 |
+| `q1_*_kbms`, `q0_1k_kbms`, `q0_4k_kbms` | 228 in every case | 228 to 235 |
+| `q1_*` and `q0_1k`: missed, underruns, overruns | 0, 0, 0 | 0, 0, 0 |
+| `q0_4k_miss` | 0 | 0 |
+| `q0_4k_rovr` | 15,632 | 14,890 |
+| `q0_4k_xund` | 15,632 | 1 |
+| `q0_4k_gap` (us) | 1,346 | 0: the audio stopped |
+
+  - A 4 KiB transfer is 6,504 cycles and a McASP slot 3,875, so a word waits past its slot; a 1 KiB one is 1,626.
+  - **What differs:** on the unit the transmitter underran once and the audio then stopped for good. Here it underruns
+    at every poll and the audio goes on. Why the unit stops isn't known; the registers after `q0_4k` would say
+    (Enaga's `UNIT-READINGS.md`).
+  - `edma_1k` is higher on the unit because its figure includes the poll loop running from an emptied cache.
 - **The controllers' own registers (2026-12-11)** read as an idle controller, with the values a unit gave in session
   28 where the manual has none: REVID `0x40008B00`, TCCFG `0x212` (4 FIFO entries, a 64-bit bus, a 128-byte FIFO:
   SPRUH79C Table 16-66), ERRSTAT and ERRDET 0. ERREN and RDRATE are stored, ERRCLR and ERRCMD accepted. The source

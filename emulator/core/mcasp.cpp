@@ -151,8 +151,10 @@ uint32_t Mcasp::read(uint32_t offset, uint32_t size, uint64_t cycle) {
     if (offset == 0x1018) return rfifoctl;
     if (offset == 0x101c) return uint32_t(rfifo.size());
     if (offset == 0x2000 || offset == 0x2b8) {
-        if (!rx) throw std::runtime_error("McASP receive buffer is empty");
-        uint32_t value = *rx; rx.reset(); regs[0x80 / 4] &= ~32u; rx_notified = false; notify(); return value;
+        // An empty buffer reads the word it held last. An EDMA request that waited behind a long transfer reads it
+        // so, after an earlier request took the word (Enaga's dmacost, 4 KiB transfers on the audio's controller).
+        if (!rx) return rx_last;
+        uint32_t value = rx_last = *rx; rx.reset(); regs[0x80 / 4] &= ~32u; rx_notified = false; notify(); return value;
     }
     if (!control(offset)) throw std::runtime_error("unimplemented McASP register read");
     if (offset == 0x44 || offset == 0x60 || offset == 0xa0) return regs[0x44 / 4];

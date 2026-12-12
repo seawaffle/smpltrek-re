@@ -13,6 +13,7 @@ struct AudioWord { uint64_t cycle; uint32_t slot, value; };
 class Mcasp {
     std::array<uint32_t, 192> regs{};
     std::optional<uint32_t> tx, rx;
+    uint32_t rx_last = 0;   // the word RBUF held last: what an empty RBUF reads
     uint64_t tx_due = UINT64_MAX, rx_due = UINT64_MAX;
     uint32_t tx_slot = 0, rx_slot = 0;
     bool tx_notified = false, rx_notified = false, irq = false;

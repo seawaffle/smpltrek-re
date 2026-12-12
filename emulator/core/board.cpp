@@ -95,6 +95,13 @@ void Board::enable(unsigned profile) {
     edma = Edma{};
     edma.copy = [this](uint32_t src, uint32_t dst, uint32_t size) { dma_copy(src, dst, size); };
     edma.interrupt = [this] { event(8); };
+    // What a transfer takes: 1,626 cycles a KiB between memories, DDR to DDR on either controller (Enaga's unit
+    // session 28, `dmacost`: 1 KiB to 1 MiB, chained or alone). Other memories are taken to be the same. A transfer
+    // to or from a peripheral (0x01000000-0x01ffffff) takes no time here: none has been timed.
+    edma.duration = [](uint32_t source, uint32_t destination, uint32_t bytes) -> uint64_t {
+        auto peripheral = [](uint32_t address) { return address >> 24 == 1; };
+        return peripheral(source) || peripheral(destination) ? 0 : (uint64_t(bytes) * 1626 + 1023) / 1024;
+    };
     // EDMA3_0's transfer controllers are PSC0 modules 1 and 2. A transfer request for one that is not enabled waits,
     // and is recorded like an access to a module that is off (the manual does not say what the chip does with it).
     edma.controller_ready = [this](unsigned tc) { return (registers[PSC[0] + 0x800 + (1 + tc) * 4] & 63) == 3; };
@@ -484,6 +491,7 @@ void Board::module_reset(unsigned index, unsigned module) {
         Edma fresh;
         fresh.copy = std::move(edma.copy); fresh.interrupt = std::move(edma.interrupt); fresh.completed = std::move(edma.completed);
         fresh.controller_ready = std::move(edma.controller_ready); fresh.waiting = std::move(edma.waiting);
+        fresh.duration = std::move(edma.duration);
         edma = std::move(fresh);
     } else if (index == 0 && module == 4) {
         if (selected_flash >= 0) { flash[selected_flash].deselect(0); selected_flash = -1; }
@@ -726,7 +734,7 @@ void Board::advance(uint64_t cycle) {
     i2c.advance(cycle);
     mcasp.advance(cycle);
     usb.advance(cycle);
-    edma_now = cycle; edma.service();
+    edma_now = cycle; edma.service(cycle);
     deadline = UINT64_MAX;
     for (const auto &timer : timers) deadline = std::min(deadline, timer.deadline);
     for (const auto &timer : timers34) deadline = std::min(deadline, timer.deadline);
@@ -735,7 +743,7 @@ void Board::advance(uint64_t cycle) {
     for (const auto &controller : uart) deadline = std::min(deadline, controller.next_event());
     deadline = std::min({deadline, panel.next, midi.next});
     if (!gpio_scheduled.empty()) deadline = std::min(deadline, gpio_scheduled.front().cycle);
-    deadline = std::min({deadline, mmcsd.next_event(), i2c.next_event(), mcasp.next_event(), usb.next_event()});
+    deadline = std::min({deadline, mmcsd.next_event(), i2c.next_event(), mcasp.next_event(), usb.next_event(), edma.next_event()});
     if (pru.running()) deadline = std::min(deadline, cycle - cycle % PRU_QUANTUM + PRU_QUANTUM);
 }
 void Board::record(uint32_t address, uint32_t value, uint32_t size, bool write, uint64_t cycle, uint32_t pc) {
@@ -781,7 +789,8 @@ uint32_t Board::read_word(uint32_t address, uint64_t cycle) {
         uint32_t off = address & 0x3ff;
         if (off == 0) return 0x40008b00;
         if (off == 4) return 0x212;
-        if (off == 0x100) return 0x100 | (edma.transfer_requests((address >> 10) & 1) & 3) << 11;
+        // PROGBUSY and SRCACTV (bits 0 and 1) while a transfer holds the controller.
+        if (off == 0x100) return 0x100 | (edma.transfer_requests((address >> 10) & 1) & 3) << 11 | (edma.busy((address >> 10) & 1) ? 3 : 0);
         if (off == 0x120 || off == 0x12c) return 0;
         if (off == 0x124 || off == 0x140) return registers[address];
         throw unknown(address);

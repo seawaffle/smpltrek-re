@@ -38,7 +38,14 @@ void Edma::refresh_interrupt(bool force) {
     if (high && (!irq_high || force)) interrupt();
     irq_high = high;
 }
-void Edma::transfer(unsigned channel) {
+void Edma::finish(Active &done) {
+    done.on = false;
+    registers[0x1068] |= done.interrupts; chained |= done.chains;
+    if (done.chains) work_pending = true;
+    if (done.completed >= 0 && completed) completed(unsigned(done.completed));
+    refresh_interrupt();
+}
+void Edma::transfer(unsigned channel, unsigned controller, uint64_t now) {
     auto &p = params[channel];
     uint32_t opt = p[0], acnt = p[2] & 0xffff, bcnt = p[2] >> 16, ccnt = p[7] & 0xffff;
     if (!acnt || !bcnt || !ccnt) return; // exhausted/null PaRAM cannot move data
@@ -55,6 +62,8 @@ void Edma::transfer(unsigned channel) {
     uint32_t src = p[1], dst = p[3];
     // Each A array is contiguous. B indices select the next array, including negative strides.
     for (uint32_t index = 0; index < arrays; index++) copy(src + uint32_t(index * sx), dst + uint32_t(index * dx), acnt);
+    Active done;
+    done.end = now + (duration ? duration(src, dst, acnt * arrays) : 0);
     // STATIC: the set is neither updated nor linked; the request is final when it would have used the set up.
     bool last = ccnt == 1 && (ab || bcnt == 1);
     if (opt & 8) ccnt = last ? 0 : ccnt;
@@ -67,39 +76,54 @@ void Edma::transfer(unsigned channel) {
         p[1] += uint32_t(sx); p[3] += uint32_t(dx); p[2] = acnt | ((bcnt - 1) << 16);
     }
     if (!ccnt) {
-        if (completed) completed(channel);
+        done.completed = int(channel);
         uint32_t link = p[5] & 0xffff;
         if (opt & 8) {
         } else if (link != 0xffff) {
             if (link < 0x4000 || link >= 0x5000 || (link & 31)) throw std::runtime_error("invalid EDMA PaRAM link");
             p = params[(link - 0x4000) / 32];
         } else { p.fill(0); p[5] = 0xffff; }
-        if (opt & 0x100000) registers[0x1068] |= 1u << tcc;
-        if (opt & 0x400000) chained |= 1u << tcc;      // TCCHEN: the completion code triggers that channel
+        if (opt & 0x100000) done.interrupts = 1u << tcc;
+        if (opt & 0x400000) done.chains = 1u << tcc;      // TCCHEN: the completion code triggers that channel
     } else {
-        if (opt & 0x200000) registers[0x1068] |= 1u << tcc;
-        if (opt & 0x800000) chained |= 1u << tcc;      // ITCCHEN: so does each intermediate one
+        if (opt & 0x200000) done.interrupts = 1u << tcc;
+        if (opt & 0x800000) done.chains = 1u << tcc;      // ITCCHEN: so does each intermediate one
     }
-    refresh_interrupt();
+    if (done.end > now) { done.on = true; active[controller] = done; }
+    else finish(done);
 }
-void Edma::service() {
+void Edma::service(uint64_t now) {
+    for (auto &running : active) if (running.on && now >= running.end) finish(running);
     if (!work_pending) return;
     for (unsigned count = 0; count < 4096; count++) {
         uint32_t ready = manual | chained | (registers[0x1000] & registers[0x1020]);
-        if (!ready) { work_pending = false; stalled = 0; return; }
-        if (controller_ready) for (unsigned at = 0; at < 32; at++) if (ready & (1u << at)) {
+        bool held = false;   // an event that stays where it is: its controller is off, or its queue full
+        for (unsigned at = 0; at < 32 && ready; at++) if (ready & (1u << at)) {
             unsigned queue = registers[0x240 + (at / 8) * 4] >> ((at % 8) * 4) & 7;
             if (queue > 1) throw std::runtime_error("EDMA channel assigned to a queue with no transfer controller (the C6748's EDMA3_0 has Q0 and Q1)");
-            if (controller_ready(queue)) { stalled &= ~(1u << at); continue; }
             ready &= ~(1u << at);
-            if (!(stalled & (1u << at))) { stalled |= 1u << at; if (waiting) waiting(at, queue); }
+            if (controller_ready && !controller_ready(queue)) {
+                held = true;
+                if (!(stalled & (1u << at))) { stalled |= 1u << at; if (waiting) waiting(at, queue); }
+                continue;
+            }
+            stalled &= ~(1u << at);
+            if (queues[queue].size() >= 16) { held = true; continue; }
+            manual &= ~(1u << at); chained &= ~(1u << at); registers[0x1000] &= ~(1u << at);
+            queues[queue].push_back(uint8_t(at));
         }
-        if (!ready) return; // only waiting channels: looked at again at the next service
-        unsigned channel = 0;
-        while (!(ready & (1u << channel))) channel++;
-        manual &= ~(1u << channel); chained &= ~(1u << channel); registers[0x1000] &= ~(1u << channel);
-        requests[registers[0x240 + (channel / 8) * 4] >> ((channel % 8) * 4) & 1]++;
-        transfer(channel);
+        bool moved = false;
+        for (unsigned controller = 0; controller < 2; controller++) {
+            if (active[controller].on || queues[controller].empty()) continue;
+            unsigned channel = queues[controller].front(); queues[controller].pop_front();
+            requests[controller]++;
+            transfer(channel, controller, now); moved = true;
+        }
+        if (!moved) {
+            // What is left waits for a controller: looked at again when one finishes, or at the next service.
+            if (!held && queues[0].empty() && queues[1].empty()) { work_pending = false; stalled = 0; }
+            return;
+        }
     }
     throw std::runtime_error("EDMA event service did not settle");
 }
