@@ -53,7 +53,7 @@ public:
     struct Row { uint64_t loads = 0, stores = 0, l1d_load_misses = 0, l1d_store_misses = 0, l2_load_misses = 0,
                           l2_store_misses = 0, l2_writebacks = 0, uncached = 0, write_buffer_stalls = 0,
                           l1p_misses = 0, l1p_branch_misses = 0, l1p_l2_misses = 0, l1p_l2_branch_misses = 0, bank_conflicts = 0,
-                          l1p_sequence_stalls = 0; };
+                          l1p_sequence_stalls = 0, block_op_words = 0, block_op_writebacks = 0; };
 private:
     struct Level {
         unsigned ways, shift; uint32_t sets = 0;
@@ -148,6 +148,8 @@ public:
     std::vector<bool> cacheable = std::vector<bool>(256); // by MAR index, address >> 24
     static uint32_t l1d_bytes(uint32_t mode) { return mode == 0 ? 0 : mode >= 4 ? 32768 : 2048u << mode; }
     static uint32_t l2_bytes(uint32_t mode) { return mode == 0 ? 0 : mode >= 4 ? 262144 : 16384u << mode; }
+    // The CPU's cycle count started again from 0 (a harness reset): what was timed against the old count is dropped.
+    void clock_restarted() { buffer_used = 0; buffer_waited = 0; bank_time = UINT64_MAX; }
     // A mode change invalidates the cache (SPRUFK5A 3.3.4, 4.3.4).
     void l1d_mode(uint32_t mode) { l1d.resize(l1d_bytes(mode)); }
     void l2_mode(uint32_t mode) { l2.resize(l2_bytes(mode)); l2_ram = l2_bytes(mode) < 262144; }
@@ -192,18 +194,30 @@ public:
     void invalidate_program(uint32_t begin, uint64_t end) { l1p.invalidate(begin, end, false, [](uint32_t) {}); fetched = missed = UINT32_MAX; }
     // Block and global coherence operations. `keep` is a writeback that leaves the lines valid; `writes_back` is
     // false for a plain invalidate, which drops what a written line held. An operation on L2 acts on L1D as well
-    // (SPRUFK5A Tables 3-4, 3-5, 4-5, 4-6). Written-back data counts nowhere: no instruction caused it.
-    void coherence(bool level2_too, uint32_t begin, uint64_t end, bool keep, bool writes_back) {
+    // (SPRUFK5A Tables 3-4, 3-5, 4-5, 4-6). Returns the 128-byte blocks an operation on L2 wrote back to memory.
+    uint32_t coherence(bool level2_too, uint32_t begin, uint64_t end, bool keep, bool writes_back) {
         auto drop = [&](uint32_t at, uint32_t bytes) {
             lost_lines++; lost_bytes += bytes;
             if (lost.size() < 256) lost.push_back(at);
         };
+        std::vector<uint32_t> written;
         l1d.invalidate(begin, end, keep, [&](uint32_t at) {
             // Written back, an L1D line lands in L2 and makes that line dirty if L2 holds it; else it goes outside.
-            if (writes_back) { if (auto *line = l2.find(at)) line->dirty = true; }
+            if (writes_back) { if (auto *line = l2.find(at)) line->dirty = true; written.push_back(at >> 7); }
             else drop(at, 64);
         });
-        if (level2_too) l2.invalidate(begin, end, keep, [&](uint32_t at) { if (!writes_back) drop(at, 128); });
+        if (!level2_too) return 0;
+        l2.invalidate(begin, end, keep, [&](uint32_t at) { if (writes_back) written.push_back(at >> 7); else drop(at, 128); });
+        std::sort(written.begin(), written.end());
+        return uint32_t(std::unique(written.begin(), written.end()) - written.begin());
+    }
+    // A block operation on L2 takes the chip time the emulator does not charge: `block_op_words` are the words of
+    // its range, `block_op_writebacks` the 128-byte blocks it wrote back. Enaga's dmacost on a unit (sessions 28 and
+    // 29): an invalidate of 128 KiB or 1 MiB takes 214 cycles a KiB whatever the cache holds, a writeback of
+    // written data 1,449.
+    void block_op(uint32_t pc, uint32_t interrupt, uint32_t words, uint32_t writebacks) {
+        Row &row = rows[uint64_t(interrupt) << 32 | pc];
+        row.block_op_words += words; row.block_op_writebacks += writebacks;
     }
     // Written lines dropped by an invalidate with no writeback: on the chip their data is gone and memory holds
     // what it held before (the emulator's memory is coherent, so the guest here still reads what it wrote).

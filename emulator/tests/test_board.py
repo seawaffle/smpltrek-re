@@ -574,7 +574,7 @@ class Board(unittest.TestCase):
                 self.assertEqual(self.get(cpu, 0x01c01000) & 0x10000, 0)
                 self.assertEqual(self.sd_read_by_cpu(cpu, base, 5), expected[:512])
                 self.assertEqual(self.get(cpu, 0x01c01000) & 0x10000, 0x10000)     # ER
-                self.assertEqual(self.get(cpu, 0x01c00300) & 0x10000, 0x10000)     # EMR: eight events, none taken
+                self.assertEqual(self.get(cpu, 0x01c00300) & 0x10000, 0)     # EMR: eight events, but the channel is off
                 self.put(cpu, 0x01c00308, 0x10000)
                 if clear:
                     self.put(cpu, 0x01c01008, 0x10000)
@@ -1213,6 +1213,11 @@ class Board(unittest.TestCase):
             self.put(cpu, base + 0x2000, 0x7fffffff)
             cpu.run(3875)
             self.assertEqual(cpu.audio_output()[0][-4:], b"\0" * 4)  # underrun requires reset to recover
+            cpu.run(4 * 7750)   # and it takes nothing more: the word just written stays, XDATA and XUNDRN stay clear
+            self.assertEqual(self.get(cpu, base + 0xc0) & 0x21, 0)
+            self.put(cpu, base + 0xa0, 0x1a00)
+            self.put(cpu, base + 0xa0, 0x1e00)   # the serialiser's reset recovers it
+            self.assertEqual(self.get(cpu, base + 0xc0) & 0x21, 0x20)
             self.put(cpu, base + 0x44, 0)
             with self.assertRaisesRegex(ValueError, "unimplemented McASP"):
                 self.get(cpu, base + 0x40)
@@ -1686,12 +1691,15 @@ class Board(unittest.TestCase):
             self.assertEqual(self.get(cpu, 0x01c01068), 1 << 4)   # only TC0's short one has completed
             self.assertEqual((self.get(cpu, 0x01c08100) & 3, self.get(cpu, 0x01c08500) & 3), (0, 3))
             self.assertEqual(cpu.read(0x6000, 4), bytes(4))       # channel 3 has not started
+            # QSTAT0, QSTAT1: the head's place, entries now, the most there were (SPRUH79C 16.4.2.4.2)
+            self.assertEqual((self.get(cpu, 0x01c00600), self.get(cpu, 0x01c00604)), (0x010001, 0x020101))
             cpu.run(1400)
             self.assertEqual(self.get(cpu, 0x01c01068), 1 << 4)
             cpu.run(200)
             self.assertEqual(self.get(cpu, 0x01c01068), 7 << 2)
             self.assertEqual(self.get(cpu, 0x01c08500) & 3, 0)
             self.assertEqual((cpu.read(0x5000, 1024), cpu.read(0x6000, 4)), (bytes(range(256)) * 4, bytes(range(4))))
+            self.assertEqual(self.get(cpu, 0x01c00604), 0x020002)
 
     def test_edma_transfer_goes_to_its_queues_controller_and_waits_while_that_is_off(self):
         # SPRUH79C 16.2.11: a channel's queue is its DMAQNUM field, Q0's requests go to TC0 and Q1's to TC1.
@@ -1947,6 +1955,9 @@ class Board(unittest.TestCase):
             cpu.cache_model()
             cpu.run(10000)
             total = cpu.cache_model_stats()["total"]
+            cpu.reset(0x1000); cpu.set_register("b14", BASE)    # the cycle count starts again: the buffer is empty again
+            cpu.run(10000)
+            again = cpu.cache_model_stats()["total"]["write_buffer_stalls"]
         self.assertEqual((total["stores"], total["l1d_store_misses"], total["l2_store_misses"]), (20, 20, 0))
         t, waited, drained = 0, 0, []
         for _ in range(20):
@@ -1956,6 +1967,7 @@ class Board(unittest.TestCase):
             drained.append(max([t] + drained[-1:]) + 6); t += 1
         self.assertEqual(total["write_buffer_stalls"], waited)
         self.assertGreater(waited, 0)
+        self.assertEqual(again, 2 * waited)
 
     def test_cache_model_write_buffer_can_make_a_load_miss_wait_for_it(self):
         BASE = 0xc0000000
@@ -2195,6 +2207,24 @@ class Board(unittest.TestCase):
             self.assertEqual(cpu.cache_model_lost()["lines"], 0)
             self.put(cpu, 0x01845008, 1)                                        # L2INV: the other line's data is gone
             self.assertEqual(cpu.cache_model_lost(), dict(lines=1, bytes=128, addresses=[BASE + 4096]))
+            self.assertEqual(cpu.cache_model_dirty(), [])
+
+    def test_cache_model_counts_l2_block_operations_and_the_estimate_charges_them(self):
+        BASE = 0xc0000000
+        with self.machine(["stw .D2T1 a5,*+b14(0)", "stw .D2T1 a5,*+b14(64)", "stw .D2T1 a5,*+b14(4096)"]) as cpu:
+            cpu.map(BASE, 1 << 16, 3)
+            self.put(cpu, 0x01840000, 4); self.put(cpu, 0x01840040, 4); self.put(cpu, 0x01848300, 1)
+            cpu.set_register("b14", BASE)
+            cpu.cache_model()
+            cpu.run(100)
+            self.put(cpu, 0x01844018, BASE + 8192); self.put(cpu, 0x0184401c, 256)   # L2IBAR, L2IWC: 1 KiB, none of it cached
+            self.put(cpu, 0x01844010, BASE); self.put(cpu, 0x01844014, 2048)         # L2WIBAR, L2WIWC: 8 KiB
+            total = cpu.cache_model_stats()["total"]
+            # Two L1D lines of one 128-byte block and one line elsewhere were written: two blocks to write back.
+            self.assertEqual((total["block_op_words"], total["block_op_writebacks"]), (2304, 2))
+            import cache_report
+            without = dict(cache_report.UNIT_COSTS, block_op_word=0, block_op_writeback=0)
+            self.assertAlmostEqual(cache_report.estimate(total) - cache_report.estimate(total, without), 2304 * 0.84 + 2 * 154)
             self.assertEqual(cpu.cache_model_dirty(), [])
 
     def test_cache_model_follows_the_guests_cache_registers(self):

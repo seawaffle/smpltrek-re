@@ -592,9 +592,11 @@ public:
         uint32_t base = board.cache_register(off - 4); uint64_t end = uint64_t(base) + uint64_t(value & 0xffff) * 4;
         if (!(value & 0xffff)) return;
         switch (off) {
-        case 0x4004: data_cache.coherence(true, base, end, true, true); return;              // L2WWC
-        case 0x4014: data_cache.coherence(true, base, end, false, true); data_cache.invalidate_program(base, end); return;  // L2WIWC
-        case 0x401c: data_cache.coherence(true, base, end, false, false); data_cache.invalidate_program(base, end); return; // L2IWC
+        case 0x4004: case 0x4014: case 0x401c: {                                             // L2WWC, L2WIWC, L2IWC
+            uint32_t written = data_cache.coherence(true, base, end, off == 0x4004, off != 0x401c);
+            if (off != 0x4004) data_cache.invalidate_program(base, end);
+            data_cache.block_op(fault_address, interrupt_context(), value & 0xffff, written); return;
+        }
         case 0x4024: data_cache.invalidate_program(base, end); return;                        // L1PIWC
         case 0x4044: data_cache.coherence(false, base, end, true, true); return;             // L1DWWC
         case 0x4034: data_cache.coherence(false, base, end, false, true); return;            // L1DWIWC
@@ -840,6 +842,7 @@ public:
         guest_profile = GuestProfile{};
         tsc_running = false; tsc_start = 0; gated_cycles = gated_sleeps = 0; depth_account(); interrupts_open.clear();
         pc = entry; cycles = packets = 0; idle = 0; status = C6_BUDGET; error.clear(); fault_address = 0; held[0] = held[1] = 0;
+        data_cache.clock_restarted();
         return_address = sentinel; stop_on_return = stop;
         if (stop) regs[35] = sentinel; // B3, as a caller returning from a function.
     }
@@ -3976,11 +3979,11 @@ int c6_cache_model_stats(void *handle, uint32_t *pcs, uint32_t *interrupts, uint
         for (const auto &[key, row] : result) {
             if (index == capacity) break;
             pcs[index] = uint32_t(key); interrupts[index] = uint32_t(key >> 32);
-            const uint64_t values[15] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
+            const uint64_t values[17] = {row.loads, row.stores, row.l1d_load_misses, row.l1d_store_misses, row.l2_load_misses,
                                          row.l2_store_misses, row.l2_writebacks, row.uncached, row.write_buffer_stalls,
                                          row.l1p_misses, row.l1p_branch_misses, row.l1p_l2_misses, row.l1p_l2_branch_misses,
-                                         row.bank_conflicts, row.l1p_sequence_stalls};
-            std::copy(values, values + 15, rows + size_t(index) * 15);
+                                         row.bank_conflicts, row.l1p_sequence_stalls, row.block_op_words, row.block_op_writebacks};
+            std::copy(values, values + 17, rows + size_t(index) * 17);
             index++;
         }
     });

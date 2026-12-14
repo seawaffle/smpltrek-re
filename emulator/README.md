@@ -2011,6 +2011,36 @@ misses a block, 1,800 of them in sequence, against CAPACITY's 520.
   callback, so its shares by function are three probes and not where the time goes. `memset` had 9.0% of the
   samples; here it is 0.4% of the block, all in the block's first 4,000 cycles, where one probe lands.
 
+**Unit session 29 (2026-12-13): every block, the cache controller's block operations, bursts of stores.** The unit
+counted every block's cycles in steps of 2,048 through ceremony's BENCH (Enaga `6cceeaa`, USB audio closed). The
+same build and package here, 6,000 blocks a case:
+
+| Case | Plus `UNIT_COSTS`: mean, p99, peak | Unit: mean, p99, peak | The block after a screen frame: here, unit |
+|---|---|---|---|
+| DEFLT | 19.5, 23.5, 24.5 | 19.5, 23.9, 26.4 | 23.4, 24.0 |
+| FX | 21.3, 25.7, 26.9 | 21.4, 26.2, 27.3 | 25.6, 27.0 |
+| STRES | 30.4, 36.1, 39.9 | 30.5, 36.6, 40.8 | 35.3, 36.4 |
+
+- **The peaks are the block after each screen frame.** Both histograms have a second hump of one block in 37.5 (the
+  screen's 20 frames a second), 4 to 5 points over the rest. Here that block has about 1,000 more L1D store misses
+  and 50 more code lines to fetch from memory: the frame's drawing put them out of the caches. Nothing else is
+  needed to explain it; the CPU's slower memory accesses while EDMA copies are still not modelled. The unit's column
+  is its highest 1 block in 37.5, which in FX includes single slow blocks at the case's end.
+- **The cache controller's block operations take time on the chip and none here.** `dmacost` on the unit: an
+  invalidate (L2IWC) 214 cycles a KiB at 128 KiB and 1 MiB, cached or not; a writeback of written data (L2WIWC)
+  1,449 a KiB. The model counts `block_op_words` (the words of each L2 block operation's range) and
+  `block_op_writebacks` (the 128-byte blocks it wrote back), and `UNIT_COSTS` charges 0.84 and 154. Enaga's audio
+  interrupt invalidates 512 bytes and writes back 512 each block: 0.2 points. A cost for each operation (132 and
+  600 cycles more at 1 KiB) is not charged, nor the global operations or L1D's own, which were not timed.
+- **A burst of stores fits the write buffer, not the flat cost.** `memcpy` and `memset` of 512 bytes to lines L2
+  holds and L1D doesn't, in cycles: unit 422, 494, 3,100 and 414 (aligned to 8, to 4, misaligned, `memset`); here
+  with `BUFFER_COSTS` 409, 481, 3,087 and 402; with the flat 5.3 a store 532, 645, 3,793 and 462. The unit's stores
+  take 6.0 to 7.0 cycles each whatever the loop's own pace, which is the buffer draining. Ceremony is the other
+  way round: `BUFFER_COSTS` gives 18.5, 20.1 and 29.0 against the unit's 19.5, 21.4 and 30.5, 5% low. So the flat
+  cost stays the default, and overestimates code that writes long runs to memory L1D doesn't hold.
+- A harness reset (`cpu.reset`) starts the cycle count again; the write buffer's times were left from the old count
+  and made the next stores wait. It is emptied now.
+
 ### What reaches memory (2026-12-05)
 
 The emulator's memory is always coherent, so a guest that forgets to write a cache back, or invalidates what
@@ -2088,7 +2118,7 @@ once: its access and programming times are not modelled.
   - TCSTAT shows PROGBUSY and SRCACTV (bits 0 and 1) while a transfer holds the controller.
   - An empty McASP RBUF reads the word it held last. It used to stop the run; a queued second request reads it so.
   - **Not modelled:** the CPU's slower DDR accesses while a controller copies.
-- **`dmacost` here against the unit** (Enaga `a0456b1`):
+- **`dmacost` here against the unit** (Enaga `6cceeaa`, unit session 29):
 
 | Figure | Here | Unit |
 |---|---|---|
@@ -2096,22 +2126,31 @@ once: its access and programming times are not modelled.
 | `q1_*_kbms`, `q0_1k_kbms`, `q0_4k_kbms` | 228 in every case | 228 to 235 |
 | `q1_*` and `q0_1k`: missed, underruns, overruns | 0, 0, 0 | 0, 0, 0 |
 | `q0_4k_miss` | 0 | 0 |
-| `q0_4k_rovr` | 15,632 | 14,890 |
-| `q0_4k_xund` | 15,632 | 1 |
-| `q0_4k_gap` (us) | 1,346 | 0: the audio stopped |
+| `q0_4k_rovr` | 15,631 | 14,870 |
+| `q0_4k_xund` | 1 | 1 |
+| `q0_4k_gap` (us) | 0: the audio stopped | 0: the audio stopped |
 
   - A 4 KiB transfer is 6,504 cycles and a McASP slot 3,875, so a word waits past its slot; a 1 KiB one is 1,626.
-  - **What differs:** on the unit the transmitter underran once and the audio then stopped for good. Here it underruns
-    at every poll and the audio goes on. Why the unit stops isn't known; the registers after `q0_4k` would say
-    (Enaga's `UNIT-READINGS.md`).
+  - **The transmitter stops at its first underrun (2026-12-13).** The unit's registers after `q0_4k` (session 29):
+    XSTAT `0x58` with XDATA clear, the transmit PaRAM set not moving, the receive one moving, ER and EMR clear for
+    both, CCERR 0. So after one underrun the McASP asks for no more data until its reset, as SPRUH79C 23.0.21.6.2
+    says ("reset the McASP"). Here the transmitter went on asking and underran at every slot; now XUNDRN is set
+    once, XDATA is not set again and the word written late stays in XBUF. XSRCLR's reset recovers it. `dmacost`'s
+    F1 lines here: XSTAT and RSTAT `0x50`/`0x58`, PaRAM 1 still, PaRAM 0 moving, as the unit.
+  - `audio_output()`'s `underruns` counts every slot sent without data, so it keeps rising after the stop.
+  - QSTAT0 and QSTAT1 read the head entry's place (the transfer requests so far, modulo 16), the entries now and the
+    most there have been. They read 0 before.
+  - **A second event is a missed one only on an enabled channel (2026-12-13).** A disabled channel's ER bit just
+    stays set. On the unit TIMER64P0's event 10 came every 10 ms with ER bit 10 set and EMR bit 10 clear. Here
+    it used to set EMR.
   - `edma_1k` is higher on the unit because its figure includes the poll loop running from an emptied cache.
 - **The controllers' own registers (2026-12-11)** read as an idle controller, with the values a unit gave in session
   28 where the manual has none: REVID `0x40008B00`, TCCFG `0x212` (4 FIFO entries, a 64-bit bus, a 128-byte FIFO:
   SPRUH79C Table 16-66), ERRSTAT and ERRDET 0. ERREN and RDRATE are stored, ERRCLR and ERRCMD accepted. The source
   active and destination FIFO sets (from `0x240`) still stop the run.
   - TCSTAT read `0x00000100` on a controller never used, and `0x00001100` and `0x00001900` on used, idle ones. Here
-    it is `0x100` with DFSTRTPTR (bits 12-11) stepping at each transfer request. The stepping is a reading of those
-    three values, not something a test has shown.
+    it is `0x100` with DFSTRTPTR (bits 12-11) stepping at each transfer request. Session 29 confirmed the stepping:
+    TC1 read `0x1900`, `0x0100`, `0x0900`, `0x1100`, `0x1900` around four transfers, on the unit and here.
 - **QUETCMAP (`0x01C00280`) reads `0x00000010`**, as the unit does: queue 0 to TC0, queue 1 to TC1. SPRUH79C's
   register table leaves the offset out. A write still stops the run.
 - **TIM34 counts as a timer of its own (2026-12-09).** In dual 32-bit unchained mode the 3:4 half has its own

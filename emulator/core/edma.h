@@ -24,6 +24,7 @@ class Edma {
     // takes them in order, one at a time. A transfer with a duration holds the controller until `end`, and its
     // completion (IPR, chaining, `completed`) happens then. The data is copied when the transfer starts.
     std::array<std::deque<uint8_t>, 2> queues;
+    std::array<uint32_t, 2> watermark{};   // the most entries each queue has held (QSTATn WM)
     struct Active { bool on = false; uint64_t end = 0; uint32_t interrupts = 0, chains = 0; int completed = -1; };
     std::array<Active, 2> active;
     void finish(Active &done);
