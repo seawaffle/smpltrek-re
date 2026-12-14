@@ -92,8 +92,15 @@ def totals(rows, interrupt=None):
 # denser code -> 135 for a code fetch in sequence that misses L2 (l1p_l2_misses less l1p_l2_branch_misses).
 # Two accesses of a packet in one L1D bank cost a cycle (SPRUFK5A 3.3.6.1; Enaga's BENCH, session 26: the saturator
 # and compressor come out exactly).
+# The cache controller's block operations on L2 (L2WWC, L2WIWC, L2IWC), which take no time here. Enaga's dmacost,
+# sessions 28 and 29 (2026-12-11, -13): an invalidate takes 214 cycles a KiB at 128 KiB and at 1 MiB, cached or not
+# -> 0.84 a word of the range; a writeback of data just written 1,449 a KiB at 128 KiB (1,483 at 16 KiB, and 524 at
+# 1 MiB, of which L2 holds a quarter) -> 154 more for each 128 bytes written back. An operation on 1 KiB took 132
+# (invalidate) and 600 (writeback) more than that: a cost for each operation that is not charged, not being told
+# apart from the test's own misses. The global operations and L1D's own are not timed and not charged.
 UNIT_COSTS = dict(l1d_load_miss=13, l1d_store_miss=5.3, l2_load_miss=138, l2_store_miss=129, l2_writeback=58,
-                  l1p_branch_miss=17, l1p_l2_branch_miss=297, bank_conflict=1, l1p_sequence_stall=1, l1p_l2_sequence_miss=135)
+                  l1p_branch_miss=17, l1p_l2_branch_miss=297, bank_conflict=1, l1p_sequence_stall=1, l1p_l2_sequence_miss=135,
+                  block_op_word=0.84, block_op_writeback=154)
 ASSUMED_COSTS = UNIT_COSTS   # the name before the costs were measured
 # What a load reported by a unit has that these costs don't: USB audio. While a computer has the unit's USB audio
 # open, the unit's own counters put Enaga's USB handlers at 3.1 to 4.1% of the CPU (sessions 19 to 25). Enaga's CAPACITY
@@ -114,7 +121,8 @@ def estimate(counts, costs=UNIT_COSTS):
     every store, `write_buffer_stall` for each cycle of `write_buffer_stalls`
     (BUFFER_COSTS), `l1p_branch_miss`, `l1p_l2_miss` and `l1p_l2_branch_miss` for the program cache's counts, and
     `bank_conflict` for L1D's, `l1p_sequence_stall` for each cycle of `l1p_sequence_stalls`, and
-    `l1p_l2_sequence_miss` for each of `l1p_l2_misses` that is not one of `l1p_l2_branch_misses`."""
+    `l1p_l2_sequence_miss` for each of `l1p_l2_misses` that is not one of `l1p_l2_branch_misses`, `block_op_word`
+    for each of `block_op_words` and `block_op_writeback` for each of `block_op_writebacks`."""
     l2_loads, l2_stores = counts["l2_load_misses"], counts["l2_store_misses"]
     return ((counts["l1d_load_misses"] - l2_loads) * costs["l1d_load_miss"] +
             (counts["l1d_store_misses"] - l2_stores) * costs["l1d_store_miss"] +
@@ -126,7 +134,9 @@ def estimate(counts, costs=UNIT_COSTS):
             counts.get("l1p_l2_branch_misses", 0) * costs.get("l1p_l2_branch_miss", 0) +
             counts.get("bank_conflicts", 0) * costs.get("bank_conflict", 0) +
             counts.get("l1p_sequence_stalls", 0) * costs.get("l1p_sequence_stall", 0) +
-            (counts.get("l1p_l2_misses", 0) - counts.get("l1p_l2_branch_misses", 0)) * costs.get("l1p_l2_sequence_miss", 0))
+            (counts.get("l1p_l2_misses", 0) - counts.get("l1p_l2_branch_misses", 0)) * costs.get("l1p_l2_sequence_miss", 0) +
+            counts.get("block_op_words", 0) * costs.get("block_op_word", 0) +
+            counts.get("block_op_writebacks", 0) * costs.get("block_op_writeback", 0))
 
 
 def text(stats, table, per=1.0, unit="", top=25, interrupt=None, costs=None):

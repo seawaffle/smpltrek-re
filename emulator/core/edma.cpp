@@ -28,7 +28,9 @@ uint32_t Edma::access_mask(uint32_t offset, uint32_t &global) {
 }
 void Edma::event(unsigned channel) {
     if (channel >= 32) throw std::runtime_error("invalid EDMA channel");
-    if (registers[0x1000] & (1u << channel)) registers[0x300] |= 1u << channel;
+    // A second event is missed only on an enabled channel. A disabled one's ER bit just stays set: on a unit
+    // TIMER64P0's event 10 came every 10 ms for minutes with ER bit 10 set and EMR bit 10 clear (Enaga's session 29).
+    if (registers[0x1000] & registers[0x1020] & (1u << channel)) registers[0x300] |= 1u << channel;
     registers[0x1000] |= 1u << channel;
     work_pending = true;
 }
@@ -111,6 +113,7 @@ void Edma::service(uint64_t now) {
             if (queues[queue].size() >= 16) { held = true; continue; }
             manual &= ~(1u << at); chained &= ~(1u << at); registers[0x1000] &= ~(1u << at);
             queues[queue].push_back(uint8_t(at));
+            watermark[queue] = std::max(watermark[queue], uint32_t(queues[queue].size()));
         }
         bool moved = false;
         for (unsigned controller = 0; controller < 2; controller++) {
@@ -135,7 +138,12 @@ uint32_t Edma::read(uint32_t offset) {
     if (offset == 0x280) return 0x10;
     if (offset == 0x300 || offset == 0x310 || offset == 0x318) return registers[offset];
     if (offset == 0x304 || offset == 0x308 || offset == 0x30c || offset == 0x314 || offset == 0x31c || offset == 0x320 ||
-        offset == 0x600 || offset == 0x604 || offset == 0x640) return 0;
+        offset == 0x640) return 0;
+    // QSTATn (16.4.2.4.2): the head entry's place, the entries now, the most there have been.
+    if (offset == 0x600 || offset == 0x604) {
+        unsigned queue = (offset - 0x600) / 4;
+        return watermark[queue] << 16 | uint32_t(queues[queue].size()) << 8 | (requests[queue] & 15);
+    }
     uint32_t global, mask = access_mask(offset, global);
     if (high_half(global)) return 0; // 32 DMA channels and TCCs on C6748.
     switch (global) {

@@ -112,13 +112,18 @@ void Mcasp::advance(uint64_t cycle) {
     if (!rx_run) rx_due = UINT64_MAX;
     else if (rx_due == UINT64_MAX) { validate(true); rx_slot = 0; rx_due = (cycle / frame + 1) * frame + frame / 2; }
     while (tx_due <= cycle) {
-        if (!tx) { underruns++; regs[0xc0 / 4] |= 1; tx_failed = true; }
+        // 23.0.21.6.2 and a unit (Enaga's sessions 28 and 29): after one underrun the transmitter sends zeros and
+        // takes nothing more from XBUF, so XDATA is not set again and it asks for no more data, until its reset.
+        // The slot counter goes on. `underruns` counts every slot sent so; XUNDRN is set once.
+        if (!tx_failed && !tx) { regs[0xc0 / 4] |= 1; tx_failed = true; }
+        if (tx_failed) underruns++;
         uint32_t value = tx_failed ? 0 : *tx;
         output.push_back({tx_due, tx_slot, value});
         if (output.size() > 65536) output.pop_front();
-        transmitted++; tx.reset(); tx_notified = false;
+        transmitted++;
+        if (!tx_failed) { tx.reset(); tx_notified = false; regs[0xc0 / 4] |= 32; }
         regs[0xc4 / 4] = tx_slot;
-        regs[0xc0 / 4] |= 32 | (tx_slot ? 16 : 64);
+        regs[0xc0 / 4] |= tx_slot ? 16 : 64;
         tx_due += slots[tx_slot]; tx_slot ^= 1;
     }
     while (rx_due <= cycle) {
